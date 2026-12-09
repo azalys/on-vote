@@ -204,63 +204,20 @@ Il faut PHP 8.1+ avec `pdo_pgsql`, une base PostgreSQL 13+ et le HTTPS.
 - `APP_URL` doit être l'adresse **https** publique : c'est elle qui est encodée dans les QR codes.
 - Sans `FAMILY_SETUP_CODE`, **n'importe qui** connaissant l'adresse peut créer l'espace de sa famille. Si tu veux réserver le site à des familles choisies, définis ce code et donne-le-leur : il sera demandé à chaque création.
 
-## Déployer une mise à jour (`bin/deploy.sh`)
+## Déployer une mise à jour (`./deploy.sh`)
 
-Le script fait, depuis ton ordinateur : vérification que ton travail est poussé sur GitHub → connexion SSH au serveur → `git pull` → migrations de la base.
-
-### Installation initiale sur le serveur (une seule fois)
-
-Le dossier du serveur doit être un clone git du dépôt (et non des fichiers copiés à la main). Exemple pour alwaysdata, à adapter :
-
-1. Active l'accès SSH dans le panneau (*Accès distant → SSH*) et note l'hôte, de la forme `ssh-moncompte.alwaysdata.net`.
-2. Connecte-toi au serveur, puis crée une clé réservée au déploiement :
-
-   ```bash
-   ssh moncompte@ssh-moncompte.alwaysdata.net
-   ```
-
-   ```bash
-   ssh-keygen -t ed25519 -f ~/.ssh/onvote_deploy -N "" -C onvote-deploy
-   ```
-
-   ```bash
-   cat ~/.ssh/onvote_deploy.pub
-   ```
-
-3. Sur GitHub : dépôt → *Settings → Deploy keys → Add deploy key*. Colle la clé affichée et laisse « Allow write access » **décoché**.
-4. Toujours sur le serveur, indique à SSH d'utiliser cette clé pour GitHub :
-
-   ```bash
-   printf 'Host github.com\n  IdentityFile ~/.ssh/onvote_deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
-   ```
-
-5. Remplace le dossier copié à la main par un clone, en gardant ton `.env` :
-
-   ```bash
-   mv ~/onvote ~/onvote-ancien && git clone git@github.com:azalys/on-vote.git ~/onvote && cp ~/onvote-ancien/.env ~/onvote/.env
-   ```
-
-   ```bash
-   cd ~/onvote && php bin/migrate.php
-   ```
-
-   La racine du site reste `onvote/public/`. Quand tout fonctionne, supprime `~/onvote-ancien`.
-
-### Sur ton ordinateur (une seule fois)
+Depuis ton ordinateur, à la racine du projet :
 
 ```bash
-cp deploy.env.example deploy.env
+./deploy.sh
 ```
 
-Dans `deploy.env`, renseigne `DEPLOY_HOST` (ex. `moncompte@ssh-moncompte.alwaysdata.net`) et `DEPLOY_PATH` (ex. `onvote`). Pour ne pas retaper le mot de passe SSH à chaque déploiement, ajoute ta clé publique sur le serveur : `ssh-copy-id moncompte@ssh-moncompte.alwaysdata.net`.
+Le script envoie la version enregistrée (dernier commit) au serveur par SSH, garde le `.env` du serveur, applique les migrations, puis remplace l'ancienne version d'un coup. Si une étape échoue, l'ancienne version reste en ligne. Rien à installer sur le serveur : il suffit de l'accès SSH (alwaysdata : *Accès distant → SSH*).
 
-### Ensuite, à chaque mise à jour
-
-```bash
-git push && bash bin/deploy.sh
-```
-
-Le script refuse de continuer si le serveur n'est pas un clone git, s'il manque le `.env`, ou si des fichiers ont été modifiés à la main sur le serveur (`git pull --ff-only`).
+- **La première fois**, il demande l'adresse SSH (ex. `moncompte@ssh-moncompte.alwaysdata.net`) et le dossier du site (`onvote` par défaut), puis les retient dans `deploy.env` (non versionné, voir `deploy.env.example`).
+- Le serveur doit déjà contenir `onvote/.env` (voir Option B ci-dessus) ; sinon le script s'arrête sans rien changer.
+- Des modifications non commitées ne sont pas envoyées : le script le signale et demande confirmation.
+- Pour ne pas retaper le mot de passe SSH à chaque fois : `ssh-copy-id moncompte@ssh-moncompte.alwaysdata.net` (une seule fois).
 
 ## Structure
 
@@ -279,7 +236,7 @@ src/
   ideas.php        réserve d'idées
 migrations/        schéma SQL versionné
 bin/migrate.php    applique les migrations
-bin/deploy.sh      déploiement : git pull + migrations sur le serveur (SSH)
+deploy.sh          mise en ligne par SSH (+ migrations)
 tests/             test de bout en bout multi-navigateurs
 Dockerfile, compose.yaml   déploiement
 ```
