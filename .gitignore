@@ -1,5 +1,8 @@
-# Sondages enregistrés (données locales)
-data/polls/*.json
+# Configuration locale (contient le mot de passe de la base)
+.env
+
+node_modules/
+test-results/
 
 .DS_Store
 .idea/

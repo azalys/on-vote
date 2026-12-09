@@ -1,0 +1,1419 @@
+// On vote ? — application monopage, sans framework.
+// Toutes les données viennent de api.php ; le serveur applique les règles
+// (droits, confidentialité des réponses). L'interface ne fait qu'afficher.
+
+const REFRESH_MS = 5000;
+const ANSWERS = [
+  { value: 2, label: 'Carrément', emoji: '😍' },
+  { value: 1, label: 'Ça me va', emoji: '👍' },
+  { value: 0, label: 'Pas ce soir', emoji: '🌙' },
+];
+const QUESTION_IDEAS = ['On regarde quoi ce soir ?', 'On joue à quoi ?', 'On sort où ce week-end ?', 'On mange quoi ?'];
+
+const $app = document.getElementById('app');
+const $header = document.getElementById('app-header');
+const $tabbar = document.getElementById('tabbar');
+const $toast = document.getElementById('toast');
+
+const state = {
+  session: null,      // réponse de /session
+  controller: null,   // vue affichée : { refresh?, destroy? }
+  timer: null,
+  installPrompt: null,
+};
+
+/* ------------------------------------------------------------------ */
+/* Outils                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Crée un élément : h('button', { class: 'btn', onclick }, 'Texte', enfant…) */
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'class') el.className = value;
+    else if (key === 'dataset') Object.assign(el.dataset, value);
+    else if (value === true) el.setAttribute(key, '');
+    else el.setAttribute(key, value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+class ApiError extends Error {
+  constructor(message, code, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function api(path, body) {
+  const options = {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'X-OnVote': '1', Accept: 'application/json' },
+    credentials: 'same-origin',
+    cache: 'no-store',
+  };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch('api.php/' + path, options);
+  } catch {
+    throw new ApiError('Pas de connexion. Vérifie le réseau puis réessaie.', 'network', 0);
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* réponse vide ou non JSON */
+  }
+  if (!response.ok) {
+    const error = new ApiError(data?.message || 'Erreur inattendue.', data?.error || 'unknown', response.status);
+    if (response.status === 401 && state.session?.status === 'member') {
+      signedOut(error.code);
+    }
+    throw error;
+  }
+  return data;
+}
+
+let toastTimer;
+function toast(message, isError = false) {
+  $toast.textContent = message;
+  $toast.classList.toggle('error', isError);
+  $toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($toast.hidden = true), isError ? 5000 : 2800);
+}
+
+/** Les dates PostgreSQL (« 2026-12-09 13:32:49.731+00 ») converties pour tous les navigateurs. */
+function parseDate(value) {
+  if (!value) return null;
+  const iso = String(value).replace(' ', 'T').replace(/(\.\d{3})\d*/, '$1').replace(/\+00(:00)?$/, 'Z');
+  return new Date(iso);
+}
+
+function formatDate(value) {
+  const date = parseDate(value);
+  if (!date) return '';
+  return date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function timeAgo(value) {
+  const date = parseDate(value);
+  if (!date) return '';
+  const minutes = Math.round((Date.now() - date.getTime()) / 60000);
+  if (minutes < 1) return 'à l\'instant';
+  if (minutes < 60) return `il y a ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `il y a ${hours} h`;
+  return 'le ' + formatDate(value);
+}
+
+function plural(count, singular, pluralForm = singular + 's') {
+  return `${count} ${count > 1 ? pluralForm : singular}`;
+}
+
+function memberPosition(id) {
+  const index = (state.session?.members || []).findIndex((m) => m.id === id);
+  return index >= 0 ? index + 1 : 1;
+}
+
+function avatar(name, id, large = false) {
+  const position = id ? memberPosition(id) : 1;
+  return h('span', { class: `avatar avatar-${position}${large ? ' avatar-lg' : ''}`, 'aria-hidden': 'true' },
+    (name || '?').charAt(0).toUpperCase());
+}
+
+function notice(type, ...content) {
+  return h('div', { class: `notice notice-${type}`, role: type === 'error' ? 'alert' : null }, ...content);
+}
+
+function errorBox(container) {
+  return {
+    show(message) {
+      container.replaceChildren(notice('error', message));
+    },
+    clear() {
+      container.replaceChildren();
+    },
+  };
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Lien copié');
+  } catch {
+    const field = h('textarea', { readonly: true });
+    field.value = text;
+    document.body.append(field);
+    field.select();
+    document.execCommand('copy');
+    field.remove();
+    toast('Lien copié');
+  }
+}
+
+/** Empêche un double envoi et affiche l'état « en cours » sur un bouton. */
+async function busy(button, task) {
+  if (button.disabled) return;
+  const label = button.textContent;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    return await task();
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    if (button.textContent !== label && button.isConnected) button.textContent = label;
+  }
+}
+
+function isStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function platform() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/.test(ua)) return 'android';
+  return 'other';
+}
+
+function go(hash, replace = false) {
+  if (replace) {
+    history.replaceState(null, '', hash);
+    route();
+  } else if (location.hash === hash) {
+    route();
+  } else {
+    location.hash = hash;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Session et navigation                                              */
+/* ------------------------------------------------------------------ */
+
+async function loadSession() {
+  state.session = await api('session');
+  return state.session;
+}
+
+function signedOut(code) {
+  state.session = { status: code === 'revoked' ? 'revoked' : 'anonymous', familyExists: true };
+  stopRefresh();
+  route();
+}
+
+function parseRoute() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  return { name: parts[0] || 'accueil', param: parts[1] || null };
+}
+
+function stopRefresh() {
+  clearInterval(state.timer);
+  state.timer = null;
+}
+
+function startRefresh() {
+  stopRefresh();
+  if (!state.controller?.refresh) return;
+  state.timer = setInterval(() => {
+    if (!document.hidden) state.controller?.refresh?.();
+  }, REFRESH_MS);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.session?.status === 'member') {
+    // Retour dans l'onglet : on vérifie la session et on rafraîchit tout de suite.
+    state.controller?.refresh?.();
+  }
+});
+
+function renderChrome(tab) {
+  const member = state.session?.status === 'member';
+  $header.hidden = false;
+  $tabbar.hidden = !member;
+  $app.classList.toggle('no-nav', !member);
+  $header.replaceChildren(
+    h('a', { class: 'logo', href: '#/' }, 'On vote ', h('span', {}, '?')),
+    member
+      ? h('a', { class: 'me-chip', href: '#/reglages', 'aria-label': 'Réglages' },
+          avatar(state.session.me.name, state.session.me.id), state.session.me.name, ' ⚙️')
+      : ''
+  );
+  $tabbar.querySelectorAll('a').forEach((a) => {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+}
+
+const MEMBER_VIEWS = {
+  accueil: { tab: 'home', view: viewHome },
+  nouveau: { tab: 'home', view: viewNewPoll },
+  vote: { tab: 'home', view: viewPoll },
+  reserve: { tab: 'reserve', view: viewReserve },
+  historique: { tab: 'history', view: viewHistory },
+  reglages: { tab: null, view: viewSettings },
+  rejoindre: { tab: null, view: viewJoin },
+};
+
+const GUEST_VIEWS = {
+  rejoindre: viewJoin,
+  recuperer: viewRecover,
+  transfert: viewTransfer,
+};
+
+function route() {
+  state.controller?.destroy?.();
+  state.controller = null;
+  stopRefresh();
+  const { name, param } = parseRoute();
+  const session = state.session;
+  $app.replaceChildren();
+  window.scrollTo(0, 0);
+
+  if (session.status === 'member') {
+    const entry = MEMBER_VIEWS[name] || MEMBER_VIEWS.accueil;
+    renderChrome(entry.tab);
+    state.controller = entry.view($app, param) || null;
+  } else {
+    renderChrome(null);
+    if (GUEST_VIEWS[name]) state.controller = GUEST_VIEWS[name]($app, param) || null;
+    else if (!session.familyExists) state.controller = viewSetup($app);
+    else state.controller = viewWelcome($app);
+  }
+  startRefresh();
+}
+
+window.addEventListener('hashchange', route);
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  state.installPrompt = event;
+});
+
+/* ------------------------------------------------------------------ */
+/* Accueil                                                            */
+/* ------------------------------------------------------------------ */
+
+function memberStatusList(members, { closed = false, counted = [] } = {}) {
+  return h('ul', { class: 'members' }, members.map((m) => {
+    let status;
+    let done = m.complete;
+    if (closed) {
+      done = counted.includes(m.name);
+      status = done ? '✓ compté' : 'non compté';
+    } else if (m.complete) status = '✓ a terminé';
+    else if (m.answered > 0) status = `en cours`;
+    else status = 'pas encore';
+    return h('li', { class: 'member' + (done ? ' done' : '') },
+      avatar(m.name, m.id),
+      h('div', { class: 'member-text' },
+        h('div', { class: 'member-name' }, m.name, m.isMe ? ' (moi)' : ''),
+        h('div', { class: 'member-status' }, status)));
+  }));
+}
+
+function viewHome(container) {
+  const currentZone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
+  const historyZone = h('div');
+  container.append(currentZone, historyZone);
+  let last = '';
+
+  async function refresh() {
+    let data;
+    try {
+      data = await api('home');
+    } catch (error) {
+      if (error.status !== 401) currentZone.replaceChildren(notice('error', error.message));
+      return;
+    }
+    const json = JSON.stringify(data);
+    if (json === last) return;
+    last = json;
+    renderCurrent(data.current);
+    renderHistory(data.history);
+  }
+
+  function renderCurrent(poll) {
+    if (!poll) {
+      currentZone.replaceChildren(
+        h('div', { class: 'card center' },
+          h('span', { class: 'emoji', 'aria-hidden': 'true' }, '🍿'),
+          h('h1', {}, 'Pas de vote en cours'),
+          h('p', { class: 'muted' }, 'Film, jeu de société, sortie… Lance une question et chacun donne son avis.'),
+          h('a', { class: 'btn btn-block', href: '#/nouveau' }, '＋ Lancer un vote')));
+      return;
+    }
+    const iAmDone = poll.myRemaining === 0;
+    currentZone.replaceChildren(
+      h('section', { class: 'card card-highlight', 'aria-labelledby': 'current-title' },
+        h('p', { class: 'muted small' }, `Vote en cours · lancé par ${poll.createdBy}`),
+        h('h1', { id: 'current-title' }, poll.question),
+        h('p', { class: 'progress-line' },
+          `${poll.completeCount} sur ${poll.members.length} ont répondu à tout · ${plural(poll.optionCount, 'proposition')}`),
+        memberStatusList(poll.members),
+        h('div', { class: 'stack' },
+          h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` },
+            iAmDone ? 'Voir le vote' : `Voter (${plural(poll.myRemaining, 'proposition')} à évaluer)`))),
+      h('button', { class: 'btn btn-secondary btn-block', disabled: true }, '＋ Lancer un vote'),
+      h('p', { class: 'hint center' }, 'Un seul vote à la fois : termine celui-ci pour en lancer un autre.'));
+  }
+
+  function renderHistory(polls) {
+    historyZone.replaceChildren(
+      h('section', { class: 'card' },
+        h('h2', {}, 'Votes précédents'),
+        polls.length
+          ? h('ul', { class: 'list' }, polls.map(historyItem))
+          : h('p', { class: 'muted' }, 'Aucun vote terminé pour l\'instant.'),
+        polls.length ? h('a', { class: 'btn btn-ghost btn-block', href: '#/historique' }, 'Tout l\'historique') : null));
+  }
+
+  refresh();
+  return { refresh };
+}
+
+function historyItem(poll) {
+  const result = poll.winner
+    ? `🏆 ${poll.winner}`
+    : poll.pendingDraw ? '🎲 Égalité, tirage au sort à faire' : '—';
+  return h('li', { class: 'list-item' },
+    h('a', { class: 'list-link list-item-main', href: `#/vote/${poll.id}` },
+      h('div', { class: 'list-item-title' }, poll.question),
+      h('div', { class: 'small' }, result),
+      h('div', { class: 'small muted' }, `${formatDate(poll.closedAt)} · ${plural(poll.counted, 'bulletin')} compté${poll.counted > 1 ? 's' : ''}`)),
+    h('span', { 'aria-hidden': 'true' }, '›'));
+}
+
+function viewHistory(container) {
+  const zone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
+  container.append(h('h1', {}, 'Historique'), zone);
+  let last = '';
+  async function refresh() {
+    try {
+      const data = await api('history');
+      const json = JSON.stringify(data);
+      if (json === last) return;
+      last = json;
+      zone.replaceChildren(data.polls.length
+        ? h('div', { class: 'card' }, h('ul', { class: 'list' }, data.polls.map(historyItem)))
+        : h('div', { class: 'empty' }, h('span', { class: 'emoji' }, '📜'), 'Les votes terminés apparaîtront ici.'));
+    } catch (error) {
+      if (error.status !== 401) zone.replaceChildren(notice('error', error.message));
+    }
+  }
+  refresh();
+  return { refresh };
+}
+
+/* ------------------------------------------------------------------ */
+/* Réserve d'idées                                                    */
+/* ------------------------------------------------------------------ */
+
+function categoryChips(categories, selected, onChange, { allowAll = false } = {}) {
+  const wrap = h('div', { class: 'chips', role: 'group' });
+  const values = allowAll ? ['Toutes', ...categories] : categories;
+  const draw = () => {
+    wrap.replaceChildren(...values.map((c) =>
+      h('button', {
+        type: 'button', class: 'chip', 'aria-pressed': String(c === selected),
+        onclick: () => { selected = c; draw(); onChange(c); },
+      }, c)));
+  };
+  draw();
+  return wrap;
+}
+
+function viewReserve(container) {
+  const categories = state.session.categories;
+  let category = categories[0];
+  let filter = 'Toutes';
+  let ideas = [];
+  let last = '';
+
+  const errors = h('div');
+  const title = h('input', { type: 'text', id: 'idea-title', maxlength: '80', required: true, placeholder: 'Ex. : Le Voyage de Chihiro', autocomplete: 'off' });
+  const url = h('input', { type: 'url', id: 'idea-url', maxlength: '500', placeholder: 'https://… (facultatif)', inputmode: 'url', autocomplete: 'off' });
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Garder cette idée');
+  const form = h('form', { class: 'card', novalidate: true },
+    h('h2', {}, 'Nouvelle idée'),
+    errors,
+    h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'idea-title' }, 'Titre'), title),
+    h('div', { class: 'form-group' }, h('span', { class: 'field' }, 'Catégorie'),
+      categoryChips(categories, category, (c) => (category = c))),
+    h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'idea-url' }, 'Lien'), url,
+      h('p', { class: 'hint' }, 'Une bande-annonce, la règle du jeu, le site du lieu…')),
+    submit);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!title.value.trim()) {
+      errorBox(errors).show('Donne un titre à ton idée.');
+      title.focus();
+      return;
+    }
+    busy(submit, async () => {
+      try {
+        await api('ideas', { title: title.value, category, url: url.value });
+        title.value = '';
+        url.value = '';
+        errorBox(errors).clear();
+        toast('Idée ajoutée à la réserve');
+        await refresh();
+      } catch (error) {
+        errorBox(errors).show(error.message);
+      }
+    });
+  });
+
+  const listZone = h('div');
+  const filterZone = categoryChips(categories, filter, (c) => { filter = c; drawList(); }, { allowAll: true });
+  container.append(
+    h('h1', {}, 'Réserve d\'idées'),
+    h('p', { class: 'muted' }, 'Gardez ici vos envies. Au moment de lancer un vote, il suffira de piocher dedans.'),
+    form,
+    h('section', { class: 'card' }, h('h2', {}, 'Nos idées'), filterZone, h('div', { class: 'stack' }, listZone)));
+
+  function drawList() {
+    const shown = ideas.filter((i) => filter === 'Toutes' || i.category === filter);
+    listZone.replaceChildren(shown.length
+      ? h('ul', { class: 'list' }, shown.map((idea) =>
+          h('li', { class: 'list-item' },
+            h('div', { class: 'list-item-main' },
+              h('div', { class: 'list-item-title' }, idea.title),
+              h('div', { class: 'small muted' }, h('span', { class: 'tag' }, idea.category), ` · ajoutée par ${idea.author}`),
+              idea.url ? h('a', { class: 'small', href: idea.url, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvrir le lien ↗') : null),
+            idea.canDelete
+              ? h('button', {
+                  class: 'icon-btn', type: 'button', 'aria-label': `Supprimer ${idea.title}`,
+                  onclick: async () => {
+                    if (!confirm(`Supprimer « ${idea.title} » de la réserve ?`)) return;
+                    try {
+                      await api(`ideas/${idea.id}/delete`, {});
+                      toast('Idée supprimée');
+                      refresh();
+                    } catch (error) {
+                      toast(error.message, true);
+                    }
+                  },
+                }, '🗑')
+              : null)))
+      : h('p', { class: 'empty' }, filter === 'Toutes' ? 'La réserve est vide pour l\'instant.' : 'Aucune idée dans cette catégorie.'));
+  }
+
+  async function refresh() {
+    try {
+      const data = await api('ideas');
+      const json = JSON.stringify(data);
+      if (json === last) return;
+      last = json;
+      ideas = data.ideas;
+      drawList();
+    } catch (error) {
+      if (error.status !== 401) listZone.replaceChildren(notice('error', error.message));
+    }
+  }
+  refresh();
+  return { refresh };
+}
+
+/** Liste d'idées de la réserve à cocher (création de vote) ou à ajouter (vote en cours). */
+function ideaPicker(ideas, { isPicked, onPick, exclude = () => false }) {
+  const available = ideas.filter((i) => !exclude(i));
+  if (!available.length) {
+    return h('p', { class: 'muted' }, ideas.length ? 'Toutes les idées de la réserve sont déjà proposées.' : 'La réserve est vide. Ajoute des idées dans l\'onglet Réserve.');
+  }
+  return h('div', {}, available.map((idea) => {
+    const button = h('button', {
+      type: 'button', class: 'picker-item', 'aria-pressed': String(isPicked(idea)),
+      onclick: () => {
+        onPick(idea);
+        button.setAttribute('aria-pressed', String(isPicked(idea)));
+      },
+    },
+    h('span', { class: 'picker-check', 'aria-hidden': 'true' }),
+    h('span', {}, h('strong', {}, idea.title), h('br'), h('span', { class: 'small muted' }, idea.category)));
+    return button;
+  }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Nouveau vote                                                       */
+/* ------------------------------------------------------------------ */
+
+function viewNewPoll(container) {
+  const picked = new Map(); // id → idée de la réserve
+  let ideas = null;
+
+  const errors = h('div');
+  const question = h('input', { type: 'text', id: 'question', maxlength: '120', required: true, placeholder: 'On regarde quoi ce soir ?', autocomplete: 'off' });
+  const suggestions = h('div', { class: 'chips' }, QUESTION_IDEAS.map((q) =>
+    h('button', { type: 'button', class: 'chip', onclick: () => { question.value = q; question.focus(); } }, q)));
+
+  const optionsZone = h('div');
+  const textOptions = [];
+  function addTextOption(value = '') {
+    const input = h('input', { type: 'text', maxlength: '80', placeholder: `Option ${textOptions.length + 1}`, autocomplete: 'off', 'aria-label': 'Option' });
+    input.value = value;
+    textOptions.push(input);
+    drawOptions();
+    return input;
+  }
+  function drawOptions() {
+    optionsZone.replaceChildren(
+      ...[...picked.values()].map((idea) =>
+        h('div', { class: 'input-row' },
+          h('input', { type: 'text', value: idea.title, readonly: true, 'aria-label': 'Option venant de la réserve' }),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Retirer ${idea.title}`, onclick: () => { picked.delete(idea.id); drawOptions(); drawPicker(); } }, '×'))),
+      ...textOptions.map((input, i) =>
+        h('div', { class: 'input-row' }, input,
+          textOptions.length + picked.size > 2
+            ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Retirer cette option', onclick: () => { textOptions.splice(i, 1); drawOptions(); } }, '×')
+            : null)));
+  }
+
+  const pickerZone = h('div', { hidden: true });
+  const pickerButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, '💡 Piocher dans la réserve');
+  pickerButton.addEventListener('click', async () => {
+    pickerZone.hidden = !pickerZone.hidden;
+    if (!pickerZone.hidden && !ideas) {
+      pickerZone.replaceChildren(h('p', { class: 'muted' }, 'Chargement…'));
+      try {
+        ideas = (await api('ideas')).ideas;
+      } catch (error) {
+        pickerZone.replaceChildren(notice('error', error.message));
+        return;
+      }
+    }
+    drawPicker();
+  });
+  function drawPicker() {
+    if (!ideas || pickerZone.hidden) return;
+    pickerZone.replaceChildren(ideaPicker(ideas, {
+      isPicked: (idea) => picked.has(idea.id),
+      onPick: (idea) => {
+        if (picked.has(idea.id)) picked.delete(idea.id);
+        else picked.set(idea.id, idea);
+        // On retire une ligne vide pour garder le formulaire compact.
+        const empty = textOptions.findIndex((i) => !i.value.trim());
+        if (picked.has(idea.id) && empty >= 0 && textOptions.length + picked.size > 2) textOptions.splice(empty, 1);
+        drawOptions();
+      },
+    }));
+  }
+
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Ouvrir le vote');
+  const form = h('form', { novalidate: true },
+    h('h1', {}, 'Nouveau vote'),
+    errors,
+    h('section', { class: 'card' },
+      h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'question' }, 'La question'), question),
+      suggestions),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Les propositions'),
+      h('p', { class: 'hint' }, 'Au moins deux. Tout le monde pourra en ajouter pendant le vote.'),
+      optionsZone,
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => addTextOption().focus() }, '＋ Ajouter une option')),
+      h('div', { class: 'stack' }, pickerButton, pickerZone)),
+    h('div', { class: 'sticky-actions' }, submit));
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const options = [
+      ...[...picked.values()].map((idea) => ({ ideaId: idea.id })),
+      ...textOptions.map((i) => i.value.trim()).filter(Boolean).map((label) => ({ label })),
+    ];
+    if (!question.value.trim()) {
+      errorBox(errors).show('Écris la question.');
+      question.focus();
+      return;
+    }
+    if (options.length < 2) {
+      errorBox(errors).show('Il faut au moins deux propositions pour ouvrir le vote.');
+      return;
+    }
+    busy(submit, async () => {
+      try {
+        const poll = await api('polls', { question: question.value, options });
+        toast('Vote ouvert !');
+        go(`#/vote/${poll.id}`, true);
+      } catch (error) {
+        errorBox(errors).show(error.message);
+        window.scrollTo(0, 0);
+      }
+    });
+  });
+
+  addTextOption();
+  addTextOption();
+  container.append(form);
+}
+
+/* ------------------------------------------------------------------ */
+/* Vote                                                               */
+/* ------------------------------------------------------------------ */
+
+function viewPoll(container, pollId) {
+  let data = null;
+  let last = '';
+  let knownIds = null;          // propositions déjà vues sur cet écran
+  let focusIds = new Set();     // propositions à évaluer en priorité
+  const newIds = new Set();     // ajoutées pendant que l'écran était ouvert
+  const pending = new Map();    // réponses en cours d'envoi : optionId → valeur
+  let othersOpen = false;
+  let ideas = null;
+
+  const headZone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
+  const bodyZone = h('div');
+  const membersZone = h('div');
+  const actionsZone = h('div');
+
+  // Formulaire d'ajout : construit une seule fois pour ne jamais perdre la saisie.
+  const addErrors = h('div');
+  const addInput = h('input', { type: 'text', id: 'add-option', maxlength: '80', placeholder: 'Une autre idée ?', autocomplete: 'off', 'aria-label': 'Nouvelle proposition' });
+  const addButton = h('button', { type: 'submit', class: 'btn' }, 'Ajouter');
+  const pickerZone = h('div', { hidden: true });
+  const addForm = h('form', { class: 'card', novalidate: true },
+    h('h2', {}, 'Ajouter une idée'),
+    addErrors,
+    h('div', { class: 'input-row' }, addInput, addButton),
+    h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: togglePicker }, '💡 Piocher dans la réserve'),
+    pickerZone);
+  const addZone = h('div', { hidden: true }, addForm);
+
+  addForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!addInput.value.trim()) {
+      addInput.focus();
+      return;
+    }
+    busy(addButton, async () => {
+      try {
+        apply(await api(`polls/${pollId}/options`, { label: addInput.value }));
+        addInput.value = '';
+        errorBox(addErrors).clear();
+        toast('Idée ajoutée au vote');
+      } catch (error) {
+        errorBox(addErrors).show(error.message);
+      }
+    });
+  });
+
+  async function togglePicker() {
+    pickerZone.hidden = !pickerZone.hidden;
+    if (pickerZone.hidden) return;
+    if (!ideas) {
+      pickerZone.replaceChildren(h('p', { class: 'muted' }, 'Chargement…'));
+      try {
+        ideas = (await api('ideas')).ideas;
+      } catch (error) {
+        pickerZone.replaceChildren(notice('error', error.message));
+        return;
+      }
+    }
+    drawPicker();
+  }
+  function drawPicker() {
+    if (!ideas || pickerZone.hidden || !data) return;
+    const labels = new Set(data.options.map((o) => o.label.toLowerCase()));
+    pickerZone.replaceChildren(ideaPicker(ideas, {
+      isPicked: () => false,
+      exclude: (idea) => labels.has(idea.title.toLowerCase()),
+      onPick: async (idea) => {
+        try {
+          apply(await api(`polls/${pollId}/options`, { ideaId: idea.id }));
+          toast(`« ${idea.title} » ajouté au vote`);
+          drawPicker();
+        } catch (error) {
+          errorBox(addErrors).show(error.message);
+        }
+      },
+    }));
+  }
+
+  container.append(headZone, bodyZone, addZone, membersZone, actionsZone);
+
+  function apply(next) {
+    const json = JSON.stringify(next);
+    if (json === last) return;
+    last = json;
+    const previous = data;
+    data = next;
+    const ids = data.options.map((o) => o.id);
+    if (!knownIds) {
+      focusIds = new Set(data.options.filter((o) => o.myAnswer === null).map((o) => o.id));
+      // Si j'avais déjà tout évalué sauf des nouveautés, on les signale.
+      if (focusIds.size && focusIds.size < ids.length) focusIds.forEach((id) => newIds.add(id));
+    } else {
+      const added = data.options.filter((o) => !knownIds.has(o.id) && o.myAnswer === null);
+      // Si j'avais déjà tout évalué, je ne retrouve que les nouvelles propositions.
+      const wasComplete = previous && previous.options.length > 0 && previous.options.every((o) => o.myAnswer !== null);
+      if (added.length && wasComplete) focusIds = new Set();
+      for (const option of added) {
+        focusIds.add(option.id);
+        newIds.add(option.id);
+      }
+    }
+    knownIds = new Set(ids);
+    render();
+  }
+
+  async function refresh() {
+    try {
+      apply(await api(`polls/${pollId}`));
+    } catch (error) {
+      if (error.status === 404) headZone.replaceChildren(notice('error', error.message), h('a', { class: 'btn btn-block', href: '#/' }, 'Retour à l\'accueil'));
+      else if (error.status !== 401 && !data) headZone.replaceChildren(notice('error', error.message));
+    }
+  }
+
+  function myAnswer(option) {
+    return pending.has(option.id) ? pending.get(option.id) : option.myAnswer;
+  }
+
+  async function answer(option, value) {
+    pending.set(option.id, value);
+    render();
+    try {
+      const next = await api(`polls/${pollId}/answers`, { optionId: option.id, value });
+      pending.delete(option.id);
+      apply(next);
+      if (next.closed) toast('Tout le monde a répondu : voici le résultat !');
+    } catch (error) {
+      pending.delete(option.id);
+      toast(error.message, true);
+      last = '';
+      refresh();
+    }
+  }
+
+  function optionCard(option) {
+    const current = myAnswer(option);
+    const isNew = newIds.has(option.id) && option.myAnswer === null;
+    return h('article', { class: 'option' + (isNew ? ' is-new' : ''), 'aria-label': option.label },
+      h('h3', { class: 'option-title' }, isNew ? h('span', { class: 'badge-new' }, 'Nouveau') : null, option.label),
+      h('div', { class: 'option-meta' },
+        `proposé par ${option.addedBy}`,
+        option.url ? [' · ', h('a', { href: option.url, target: '_blank', rel: 'noopener noreferrer' }, 'voir le lien ↗')] : null),
+      h('div', { class: 'answers', role: 'group', 'aria-label': `Mon avis sur ${option.label}` },
+        ANSWERS.map((a) => h('button', {
+          type: 'button',
+          class: `answer answer-${a.value}` + (pending.get(option.id) === a.value ? ' saving' : ''),
+          'aria-pressed': String(current === a.value),
+          onclick: () => { if (current !== a.value) answer(option, a.value); },
+        }, h('span', { class: 'emoji', 'aria-hidden': 'true' }, a.emoji), a.label))));
+  }
+
+  function render() {
+    if (!data) return;
+    const me = data.members.find((m) => m.isMe);
+    headZone.replaceChildren(
+      h('p', { class: 'muted small' },
+        data.closed ? `Vote terminé · ${formatDate(data.closedAt)}` : `Vote en cours · lancé par ${data.createdBy.name}`),
+      h('h1', {}, data.question));
+
+    if (data.closed) {
+      renderResults();
+      addZone.hidden = true;
+    } else {
+      renderVoting(me);
+      addZone.hidden = !data.canAddOption;
+      drawPicker();
+    }
+
+    membersZone.replaceChildren(h('section', { class: 'card' },
+      h('h2', {}, data.closed ? 'Participation' : `Qui a répondu ? ${data.completeCount}/${data.memberCount}`),
+      !data.closed ? h('p', { class: 'hint' }, 'Les choix des autres restent secrets jusqu\'à la fin du vote.') : null,
+      memberStatusList(data.members, { closed: data.closed, counted: data.result?.countedNames || [] })));
+
+    actionsZone.replaceChildren();
+    if (!data.closed && data.canManage) {
+      const closeButton = h('button', { type: 'button', class: 'btn btn-danger btn-block', disabled: !data.canClose },
+        'Clôturer le vote maintenant');
+      closeButton.addEventListener('click', () => {
+        const count = data.completeCount;
+        if (!confirm(`Clôturer maintenant ? Seuls les ${plural(count, 'bulletin complet', 'bulletins complets')} (sur ${data.memberCount}) seront comptés.`)) return;
+        busy(closeButton, async () => {
+          try {
+            apply(await api(`polls/${pollId}/close`, {}));
+          } catch (error) {
+            toast(error.message, true);
+          }
+        });
+      });
+      actionsZone.append(h('section', { class: 'card' },
+        h('h2', {}, 'Clôturer plus tôt'),
+        h('p', { class: 'hint' }, data.canClose
+          ? `Le vote se termine tout seul quand les ${data.memberCount} ont tout évalué. Tu peux aussi le clôturer maintenant : seuls les bulletins complets (${data.completeCount}) seront comptés.`
+          : 'Possible dès qu\'au moins une personne a répondu à toutes les propositions.'),
+        closeButton));
+    }
+  }
+
+  function renderVoting(me) {
+    const remaining = data.options.filter((o) => myAnswer(o) === null).length;
+    const focus = data.options.filter((o) => focusIds.has(o.id));
+    const others = data.options.filter((o) => !focusIds.has(o.id));
+    const parts = [];
+
+    if (remaining === 0) {
+      parts.push(notice('success', h('p', {}, h('strong', {}, '✓ C\'est tout bon !'),
+        ' Tu peux changer d\'avis jusqu\'à la clôture du vote.')));
+    } else {
+      parts.push(h('p', { class: 'progress-line' }, `Encore ${plural(remaining, 'proposition')} à évaluer`));
+    }
+
+    if (focus.length) {
+      if (others.length && [...focusIds].some((id) => newIds.has(id))) {
+        parts.push(notice('info', 'Une nouvelle idée a été ajoutée : il te reste juste celle-ci à évaluer.'));
+      }
+      parts.push(...focus.map(optionCard));
+      if (others.length) {
+        const details = h('details', { class: 'my-answers' },
+          h('summary', {}, `Mes autres réponses (${others.length})`),
+          others.map(optionCard));
+        details.open = othersOpen;
+        details.addEventListener('toggle', () => (othersOpen = details.open));
+        parts.push(details);
+      }
+    } else {
+      parts.push(...data.options.map(optionCard));
+    }
+    bodyZone.replaceChildren(...parts);
+  }
+
+  function renderResults() {
+    const r = data.result;
+    const byId = Object.fromEntries(data.options.map((o) => [o.id, o]));
+    const parts = [];
+    const tied = r.tiedOptionIds.map((id) => byId[id]?.label).filter(Boolean);
+
+    if (r.winnerId) {
+      parts.push(h('section', { class: 'winner', 'aria-live': 'polite' },
+        h('div', { 'aria-hidden': 'true' }, r.drawn ? '🎲' : '🏆'),
+        h('div', { class: 'muted small' }, r.drawn ? `Tiré au sort par ${r.drawnBy} parmi ${tied.join(', ')}` : 'Le choix de la famille'),
+        h('div', { class: 'winner-label' }, byId[r.winnerId]?.label || ''),
+        byId[r.winnerId]?.url ? h('a', { href: byId[r.winnerId].url, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvrir le lien ↗') : null));
+    } else if (tied.length > 1) {
+      const drawButton = h('button', { type: 'button', class: 'btn btn-block' }, '🎲 Tirer au sort');
+      drawButton.addEventListener('click', () => busy(drawButton, async () => {
+        try {
+          apply(await api(`polls/${pollId}/draw`, {}));
+        } catch (error) {
+          toast(error.message, true);
+        }
+      }));
+      parts.push(h('section', { class: 'winner' },
+        h('div', { 'aria-hidden': 'true' }, '⚖️'),
+        h('div', { class: 'winner-label' }, 'Égalité !'),
+        h('p', {}, tied.join(' · ')),
+        h('p', { class: 'small muted' }, 'Le tirage est fait une seule fois par le serveur : tout le monde verra le même résultat.'),
+        drawButton));
+    }
+
+    parts.push(h('section', { class: 'card' },
+      h('h2', {}, 'Classement'),
+      h('p', { class: 'hint' }, 'Les propositions avec le moins de « Pas ce soir » passent devant ; à égalité, celles avec le plus de « Carrément ».'),
+      h('ol', { class: 'ranking' }, r.ranking.map((row) =>
+        h('li', { class: row.rank === 1 ? 'first' : '' },
+          h('span', { class: 'rank', 'aria-label': `Rang ${row.rank}` }, row.rank),
+          h('div', {},
+            h('div', { class: 'list-item-title' }, row.label),
+            h('div', { class: 'tally' },
+              h('span', {}, '😍 ', h('b', {}, row.yes), ' Carrément'),
+              h('span', {}, '👍 ', h('b', {}, row.ok), ' Ça me va'),
+              h('span', {}, '🌙 ', h('b', {}, row.no), ' Pas ce soir'))))))));
+
+    parts.push(notice('info',
+      h('p', {}, h('strong', {}, `${plural(r.countedCount, 'bulletin')} compté${r.countedCount > 1 ? 's' : ''} sur ${data.memberCount}`),
+        r.countedNames.length ? ` (${r.countedNames.join(', ')})` : ''),
+      h('p', {}, r.automatic ? 'Clôturé automatiquement : tout le monde avait répondu.' : `Clôturé par ${r.closedBy}. Seuls les bulletins complets sont comptés.`)));
+    bodyZone.replaceChildren(...parts);
+  }
+
+  refresh();
+  return { refresh };
+}
+
+/* ------------------------------------------------------------------ */
+/* Réglages, appareils et installation                                */
+/* ------------------------------------------------------------------ */
+
+function drawQr(canvas, text) {
+  const qr = window.qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount();
+  const scale = 8;
+  const margin = 2;
+  const size = (count + margin * 2) * scale;
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#000';
+  for (let row = 0; row < count; row++) {
+    for (let col = 0; col < count; col++) {
+      if (qr.isDark(row, col)) ctx.fillRect((col + margin) * scale, (row + margin) * scale, scale, scale);
+    }
+  }
+}
+
+function countdown(expiresAt) {
+  const seconds = Math.max(0, Math.round((parseDate(expiresAt).getTime() - Date.now()) / 1000));
+  if (!seconds) return 'expiré';
+  return `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
+}
+
+function installHelp() {
+  const os = platform();
+  const parts = [];
+  if (isStandalone()) {
+    parts.push(notice('success', 'L\'app est ouverte depuis l\'écran d\'accueil. 👍'));
+  } else if (os === 'ios') {
+    parts.push(h('ol', { class: 'steps' },
+      h('li', {}, 'Ouvre cette page dans ', h('strong', {}, 'Safari'), '.'),
+      h('li', {}, 'Touche le bouton ', h('strong', {}, 'Partager'), ' (carré avec une flèche vers le haut).'),
+      h('li', {}, 'Choisis ', h('strong', {}, '« Sur l\'écran d\'accueil »'), ', puis « Ajouter ».'),
+      h('li', {}, 'Ouvre l\'app depuis la nouvelle icône. Si elle te demande de rejoindre la famille, génère ci-dessous un code de transfert et saisis-le dans l\'app.')));
+  } else if (os === 'android') {
+    if (state.installPrompt) {
+      parts.push(h('button', {
+        type: 'button', class: 'btn btn-block',
+        onclick: async () => {
+          state.installPrompt.prompt();
+          await state.installPrompt.userChoice;
+          state.installPrompt = null;
+        },
+      }, '📲 Installer l\'app'));
+    }
+    parts.push(h('ol', { class: 'steps' },
+      h('li', {}, 'Dans Chrome, touche le menu ', h('strong', {}, '⋮'), ' en haut à droite.'),
+      h('li', {}, 'Choisis ', h('strong', {}, '« Installer l\'application »'), ' ou « Ajouter à l\'écran d\'accueil ».'),
+      h('li', {}, 'Ouvre l\'app depuis l\'icône. Si elle te demande de rejoindre la famille, utilise un code de transfert (ci-dessous).')));
+  } else {
+    parts.push(h('p', {}, 'Sur téléphone : Safari (iPhone) → Partager → « Sur l\'écran d\'accueil » ; Chrome (Android) → menu ⋮ → « Installer l\'application ».'));
+  }
+  if (!window.isSecureContext) {
+    parts.push(notice('warn', 'L\'installation nécessite une adresse en https://. En test sur le Wi-Fi (http), utilise simplement le navigateur.'));
+  }
+  return parts;
+}
+
+function transferSection() {
+  const zone = h('div');
+  const button = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Générer un code de transfert');
+  button.addEventListener('click', () => busy(button, async () => {
+    try {
+      const data = await api('transfer/create', {});
+      zone.replaceChildren(
+        h('div', { class: 'recovery-code', 'aria-label': 'Code de transfert' }, data.code),
+        h('p', { class: 'hint' }, `Valable ${data.minutes} minutes, une seule fois. Dans l'app installée, choisis « J'ai installé l'app » et saisis ce code. Ce navigateur sera alors déconnecté : l'association passe à l'app.`));
+    } catch (error) {
+      zone.replaceChildren(notice('error', error.message));
+    }
+  }));
+  return h('div', { class: 'stack' }, button, zone);
+}
+
+function viewSettings(container) {
+  const { me, family } = state.session;
+  container.append(
+    h('h1', {}, 'Réglages'),
+    h('section', { class: 'card' },
+      h('div', { class: 'input-row' }, avatar(me.name, me.id, true),
+        h('div', {}, h('div', { class: 'list-item-title' }, me.name, me.isAdmin ? ' · administrateur' : ''),
+          h('div', { class: 'muted small' }, family.name))),
+      h('p', { class: 'small muted' },
+        'Ce navigateur est associé à ton profil, sans compte ni e-mail. Si tu effaces les données du navigateur, utilises la navigation privée ou un autre navigateur, il faudra une nouvelle association.')),
+    h('section', { class: 'card' },
+      h('h2', {}, '📲 Ajouter à l\'écran d\'accueil'),
+      ...installHelp(),
+      h('h3', {}, 'Transférer vers l\'app installée'),
+      h('p', { class: 'small muted' }, 'Sur iPhone, l\'app installée peut ne pas partager la connexion de Safari. Ce code permet de la reprendre sans nouvelle invitation.'),
+      transferSection()));
+
+  if (!me.isAdmin) return null;
+
+  const devicesZone = h('div', {}, h('p', { class: 'muted' }, 'Chargement…'));
+  const warningZone = h('div');
+  const invites = new Map(); // profileId → { url, expiresAt }
+  let profiles = [];
+  let last = '';
+
+  const recoveryZone = h('div');
+  const recoveryButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Générer un nouveau code de récupération');
+  recoveryButton.addEventListener('click', () => {
+    if (!confirm('Générer un nouveau code ? L\'ancien ne fonctionnera plus.')) return;
+    busy(recoveryButton, async () => {
+      try {
+        const data = await api('admin/recovery', {});
+        recoveryZone.replaceChildren(recoveryCodeBlock(data.recoveryCode));
+      } catch (error) {
+        recoveryZone.replaceChildren(notice('error', error.message));
+      }
+    });
+  });
+
+  container.append(
+    h('section', { class: 'card' },
+      h('h2', {}, '👨‍👩‍👧‍👦 Appareils de la famille'),
+      h('p', { class: 'small muted' }, 'Un téléphone par personne. Pour associer un téléphone, génère son QR code et scanne-le avec l\'appareil photo de ce téléphone.'),
+      warningZone,
+      devicesZone),
+    h('section', { class: 'card' },
+      h('h2', {}, '🔑 Code de récupération'),
+      h('p', { class: 'small muted' }, 'Il permet de remplacer ton téléphone d\'administrateur (perte, changement). Il a été affiché à la création de la famille. Si tu l\'as perdu, génères-en un nouveau et garde-le en lieu sûr.'),
+      recoveryButton, recoveryZone));
+
+  async function invite(profile, button) {
+    await busy(button, async () => {
+      try {
+        const data = await api('admin/invitations', { profileId: profile.id });
+        invites.set(profile.id, data);
+        last = '';
+        drawDevices();
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  }
+
+  async function revoke(profile, button) {
+    if (!confirm(`Déconnecter le téléphone de ${profile.name} ? Il ne pourra plus rien voir ni voter, même s'il est ouvert.`)) return;
+    await busy(button, async () => {
+      try {
+        await api('admin/devices/revoke', { profileId: profile.id });
+        toast(`Appareil de ${profile.name} déconnecté`);
+        last = '';
+        await refresh();
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  }
+
+  function invitePanel(profile, data) {
+    const canvas = h('canvas', { role: 'img', 'aria-label': `QR code d'invitation pour ${profile.name}` });
+    drawQr(canvas, data.url);
+    const link = h('input', { type: 'text', class: 'link-field', readonly: true, value: data.url, 'aria-label': 'Lien d\'invitation' });
+    return h('div', { class: 'qr-box stack' },
+      canvas,
+      h('p', { class: 'small' }, `À scanner par le téléphone de ${profile.name}. Expire dans `,
+        h('strong', { 'data-expires': data.expiresAt }, countdown(data.expiresAt)), '.'),
+      link,
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn btn-secondary btn-small', onclick: () => copyText(data.url) }, '📋 Copier le lien'),
+        navigator.share
+          ? h('button', { type: 'button', class: 'btn btn-secondary btn-small', onclick: () => navigator.share({ title: 'On vote ?', text: `Invitation pour ${profile.name}`, url: data.url }).catch(() => {}) }, '📤 Partager')
+          : null),
+      h('p', { class: 'hint' }, 'Lien confidentiel, valable une seule fois pendant 15 minutes. Envoie-le uniquement à cette personne.'));
+  }
+
+  function drawDevices() {
+    const json = JSON.stringify([profiles, [...invites.entries()]]);
+    if (json === last) return;
+    last = json;
+    devicesZone.replaceChildren(h('ul', { class: 'list' }, profiles.map((profile) => {
+      const pending = invites.get(profile.id);
+      const actions = [];
+      let status;
+      if (profile.device) {
+        status = `✓ Associé · ${profile.device.label} · actif ${timeAgo(profile.device.lastSeen)}`;
+        if (!profile.isMe) {
+          const button = h('button', { type: 'button', class: 'btn btn-danger btn-small' }, 'Révoquer');
+          button.addEventListener('click', () => revoke(profile, button));
+          actions.push(button);
+        }
+      } else {
+        status = pending ? 'Invitation en attente' : 'Aucun téléphone associé';
+        const button = h('button', { type: 'button', class: 'btn btn-small' }, pending ? 'Nouveau QR code' : 'Générer le QR code');
+        button.addEventListener('click', () => invite(profile, button));
+        actions.push(button);
+      }
+      return h('li', { class: 'device-item' },
+        h('div', { class: 'input-row' },
+          avatar(profile.name, profile.id),
+          h('div', { class: 'list-item-main' },
+            h('div', { class: 'list-item-title' }, profile.name, profile.isAdmin ? ' · admin' : '', profile.isMe ? ' (moi)' : ''),
+            h('div', { class: 'small muted' }, status)),
+          actions),
+        pending && !profile.device ? invitePanel(profile, pending) : null);
+    })));
+  }
+
+  async function refresh() {
+    try {
+      const data = await api('admin/devices');
+      // Une invitation utilisée ou expirée disparaît de l'écran.
+      for (const profile of data.profiles) {
+        const pending = invites.get(profile.id);
+        if (pending && profile.device) {
+          invites.delete(profile.id);
+          toast(`${profile.name} a rejoint la famille 🎉`);
+        } else if (pending && parseDate(pending.expiresAt) < new Date()) {
+          invites.delete(profile.id);
+        }
+      }
+      profiles = data.profiles;
+      warningZone.replaceChildren(data.appUrlWarning ? notice('warn', data.appUrlWarning) : '');
+      drawDevices();
+    } catch (error) {
+      if (error.status !== 401) devicesZone.replaceChildren(notice('error', error.message));
+    }
+  }
+
+  const ticker = setInterval(() => {
+    document.querySelectorAll('[data-expires]').forEach((el) => (el.textContent = countdown(el.dataset.expires)));
+  }, 1000);
+
+  refresh();
+  return { refresh, destroy: () => clearInterval(ticker) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Écrans hors famille : création, invitation, récupération, transfert */
+/* ------------------------------------------------------------------ */
+
+function recoveryCodeBlock(code) {
+  return h('div', { class: 'stack' },
+    h('div', { class: 'recovery-code', 'aria-label': 'Code de récupération' }, code),
+    h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: () => copyText(code) }, '📋 Copier le code'),
+    h('p', { class: 'hint' }, 'Garde-le hors de ce téléphone (gestionnaire de mots de passe, papier rangé). Il ne sera plus affiché.'));
+}
+
+function associationNote() {
+  return h('p', { class: 'small muted' },
+    'Pas de compte ni d\'e-mail : c\'est ce navigateur qui est associé à ton profil. Si tu effaces ses données, utilises la navigation privée ou un autre navigateur, il faudra une nouvelle association.');
+}
+
+function viewSetup(container) {
+  const errors = h('div');
+  const familyName = h('input', { type: 'text', id: 'family-name', maxlength: '60', placeholder: 'La famille Martin', autocomplete: 'off' });
+  const setupCode = state.session.setupCodeRequired
+    ? h('input', { type: 'text', id: 'setup-code', autocomplete: 'off', required: true })
+    : null;
+  const labels = ['Adulte', 'Adulte', 'Enfant', 'Enfant'];
+  const names = labels.map((label, i) => h('input', {
+    type: 'text', maxlength: '30', required: true, autocomplete: 'off', 'aria-label': `Prénom ${i + 1} (${label.toLowerCase()})`, placeholder: `${label} – prénom`,
+  }));
+  let adminIndex = 0;
+  const radios = names.map((_, i) => h('input', { type: 'radio', name: 'me', value: String(i), checked: i === 0, 'aria-label': 'C\'est moi', onchange: () => (adminIndex = i) }));
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Créer notre espace');
+
+  const form = h('form', { novalidate: true },
+    h('h1', {}, 'Bienvenue sur On vote ? 👋'),
+    h('p', {}, 'Créez l\'espace privé de la famille pour choisir ensemble un film, un jeu ou une sortie.'),
+    errors,
+    h('section', { class: 'card' },
+      h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'family-name' }, 'Nom de la famille'), familyName),
+      h('h2', {}, 'Les quatre prénoms'),
+      h('p', { class: 'hint' }, 'Coche « moi » à côté de ton prénom : ce téléphone deviendra le tien et sera administrateur.'),
+      names.map((input, i) => h('div', { class: 'input-row' }, input,
+        h('label', { class: 'chip' }, radios[i], ' moi')))),
+    setupCode ? h('section', { class: 'card' },
+      h('label', { class: 'field', for: 'setup-code' }, 'Code d\'installation'), setupCode,
+      h('p', { class: 'hint' }, 'Défini par la personne qui a installé le serveur (FAMILY_SETUP_CODE).')) : null,
+    h('section', { class: 'card' }, associationNote()),
+    submit);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const values = names.map((n) => n.value.trim());
+    if (values.some((v) => !v)) {
+      errorBox(errors).show('Renseigne les quatre prénoms.');
+      return;
+    }
+    busy(submit, async () => {
+      try {
+        const data = await api('setup', {
+          familyName: familyName.value, members: values, adminIndex, setupCode: setupCode?.value,
+        });
+        await loadSession();
+        showRecoveryCode(container, data.recoveryCode, 'Espace créé !');
+      } catch (error) {
+        errorBox(errors).show(error.message);
+        window.scrollTo(0, 0);
+      }
+    });
+  });
+  container.append(form);
+}
+
+/** Affiche le code de récupération une seule fois, avant d'entrer dans l'app. */
+function showRecoveryCode(container, code, title) {
+  renderChrome(null);
+  $tabbar.hidden = true;
+  const confirmBox = h('input', { type: 'checkbox', id: 'saved' });
+  const next = h('button', { type: 'button', class: 'btn btn-block', disabled: true, onclick: () => go('#/reglages', true) }, 'Continuer');
+  confirmBox.addEventListener('change', () => (next.disabled = !confirmBox.checked));
+  container.replaceChildren(
+    h('h1', {}, title),
+    h('section', { class: 'card stack' },
+      h('h2', {}, '🔑 Ton code de récupération'),
+      h('p', {}, 'Si tu changes ou perds ce téléphone, ce code permettra de récupérer ton rôle d\'administrateur. Il ne marche qu\'une fois ; un nouveau code te sera alors donné.'),
+      recoveryCodeBlock(code),
+      h('label', { class: 'input-row', for: 'saved' }, confirmBox, 'J\'ai bien noté mon code')),
+    next);
+}
+
+function viewWelcome(container) {
+  const revoked = state.session.status === 'revoked';
+  container.append(
+    h('h1', {}, revoked ? 'Cet appareil a été déconnecté' : 'Bonjour ! 👋'),
+    revoked
+      ? notice('warn', 'L\'administrateur de la famille a retiré l\'accès de ce navigateur. Demande-lui une nouvelle invitation si besoin.')
+      : h('p', {}, 'Ce téléphone n\'est pas encore associé à la famille.'),
+    isStandalone() ? h('section', { class: 'card card-highlight' },
+      h('h2', {}, 'Tu viens d\'installer l\'app ?'),
+      h('p', {}, 'Dans le navigateur déjà associé, va dans Réglages → « Générer un code de transfert », puis saisis-le ici.'),
+      h('a', { class: 'btn btn-block', href: '#/transfert' }, 'Entrer un code de transfert')) : null,
+    h('section', { class: 'card' },
+      h('h2', {}, 'Rejoindre la famille'),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'Demande à l\'administrateur d\'ouvrir Réglages → Appareils de la famille.'),
+        h('li', {}, 'Il génère le QR code de ton profil.'),
+        h('li', {}, 'Scanne-le avec l\'appareil photo de ce téléphone, ou ouvre le lien qu\'il t\'envoie.')),
+      associationNote()),
+    h('section', { class: 'card stack' },
+      h('h2', {}, 'Autres cas'),
+      isStandalone() ? null : h('a', { class: 'btn btn-secondary btn-block', href: '#/transfert' }, 'J\'ai installé l\'app : code de transfert'),
+      h('a', { class: 'btn btn-secondary btn-block', href: '#/recuperer' }, 'Je suis l\'administrateur et j\'ai changé de téléphone')));
+}
+
+function viewJoin(container, token) {
+  const zone = h('div', {}, h('div', { class: 'spinner' }, 'Vérification de l\'invitation…'));
+  container.append(zone);
+
+  (async () => {
+    let invitation;
+    try {
+      invitation = await api('invitations/preview', { token: token || '' });
+    } catch (error) {
+      zone.replaceChildren(
+        h('h1', {}, 'Invitation impossible'),
+        notice('error', error.message),
+        h('a', { class: 'btn btn-secondary btn-block', href: '#/' }, 'Retour'));
+      return;
+    }
+    if (invitation.alreadyAssociated) {
+      zone.replaceChildren(
+        h('h1', {}, 'Déjà associé'),
+        notice('warn', `Ce navigateur est déjà associé au profil de ${invitation.alreadyAssociated}. L'invitation pour ${invitation.profileName} n'a pas été utilisée : ouvre-la sur le bon téléphone.`),
+        h('a', { class: 'btn btn-block', href: '#/' }, 'Aller à l\'accueil'));
+      return;
+    }
+    const errors = h('div');
+    const join = h('button', { type: 'button', class: 'btn btn-block' }, 'Rejoindre la famille');
+    join.addEventListener('click', () => busy(join, async () => {
+      try {
+        const data = await api('invitations/accept', { token });
+        await loadSession();
+        toast(`Bienvenue ${data.profileName} !`);
+        go('#/', true);
+      } catch (error) {
+        errorBox(errors).show(error.message);
+      }
+    }));
+    zone.replaceChildren(
+      h('section', { class: 'card center stack' },
+        h('p', { class: 'muted' }, `Invitation de ${invitation.familyName}`),
+        h('div', {}, avatar(invitation.profileName, null, true)),
+        h('h1', {}, invitation.profileName),
+        h('p', {}, 'Ce téléphone va devenir celui de ', h('strong', {}, invitation.profileName), '.'),
+        errors,
+        join,
+        h('p', { class: 'hint' }, 'Ce n\'est pas toi ? Ne touche à rien et préviens l\'administrateur.')),
+      h('section', { class: 'card' }, associationNote()));
+  })();
+}
+
+function codeForm({ title, intro, label, placeholder, buttonLabel, submitTo, onSuccess }) {
+  const errors = h('div');
+  const input = h('input', { type: 'text', id: 'code', class: 'code-input', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder });
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, buttonLabel);
+  const form = h('form', { novalidate: true },
+    h('h1', {}, title),
+    h('p', {}, intro),
+    errors,
+    h('section', { class: 'card' },
+      h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'code' }, label), input),
+      submit),
+    h('a', { class: 'btn btn-ghost btn-block', href: '#/' }, 'Annuler'));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!input.value.trim()) return input.focus();
+    busy(submit, async () => {
+      try {
+        onSuccess(await api(submitTo, { code: input.value }));
+      } catch (error) {
+        errorBox(errors).show(error.message);
+      }
+    });
+  });
+  return form;
+}
+
+function viewRecover(container) {
+  container.append(codeForm({
+    title: 'Nouveau téléphone administrateur',
+    intro: 'Saisis le code de récupération reçu à la création de la famille. L\'ancien téléphone administrateur sera déconnecté.',
+    label: 'Code de récupération',
+    placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX',
+    buttonLabel: 'Récupérer mon profil',
+    submitTo: 'recover',
+    onSuccess: async (data) => {
+      await loadSession();
+      showRecoveryCode(container, data.recoveryCode, `Re-bonjour ${data.profileName} !`);
+    },
+  }));
+}
+
+function viewTransfer(container) {
+  container.append(codeForm({
+    title: 'Code de transfert',
+    intro: 'Dans le navigateur déjà associé à ton profil : Réglages → « Générer un code de transfert ». Saisis ce code ici.',
+    label: 'Code de transfert',
+    placeholder: 'XXXX-XXXX',
+    buttonLabel: 'Continuer ici',
+    submitTo: 'transfer/redeem',
+    onSuccess: async (data) => {
+      await loadSession();
+      toast(`C'est bon, ${data.profileName} !`);
+      go('#/', true);
+    },
+  }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Démarrage                                                          */
+/* ------------------------------------------------------------------ */
+
+async function start() {
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  try {
+    await loadSession();
+  } catch (error) {
+    $app.replaceChildren(notice('error', error.message), h('button', { class: 'btn btn-block', onclick: () => location.reload() }, 'Réessayer'));
+    return;
+  }
+  route();
+}
+
+start();

@@ -1,0 +1,65 @@
+<?php
+declare(strict_types=1);
+
+/*
+ * Point d'entrée de l'API JSON : /api.php/<route>
+ */
+
+require dirname(__DIR__) . '/src/bootstrap.php';
+require dirname(__DIR__) . '/src/http.php';
+require dirname(__DIR__) . '/src/family.php';
+require dirname(__DIR__) . '/src/polls.php';
+require dirname(__DIR__) . '/src/ideas.php';
+
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$path = '/' . trim($_SERVER['PATH_INFO'] ?? '', '/');
+
+const UUID = '([0-9a-f-]{36})';
+
+$routes = [
+    ['GET',  '#^/session$#',                      'api_session'],
+    ['POST', '#^/setup$#',                        'api_setup'],
+    ['POST', '#^/invitations/preview$#',          'api_invitation_preview'],
+    ['POST', '#^/invitations/accept$#',           'api_invitation_accept'],
+    ['POST', '#^/recover$#',                      'api_recover'],
+    ['POST', '#^/transfer/create$#',              'api_transfer_create'],
+    ['POST', '#^/transfer/redeem$#',              'api_transfer_redeem'],
+    ['GET',  '#^/admin/devices$#',                'api_admin_devices'],
+    ['POST', '#^/admin/invitations$#',            'api_admin_invite'],
+    ['POST', '#^/admin/devices/revoke$#',         'api_admin_revoke'],
+    ['POST', '#^/admin/recovery$#',               'api_admin_new_recovery'],
+    ['GET',  '#^/home$#',                         'api_home'],
+    ['GET',  '#^/history$#',                      'api_history'],
+    ['POST', '#^/polls$#',                        'api_poll_create'],
+    ['GET',  '#^/polls/' . UUID . '$#',           'api_poll_get'],
+    ['POST', '#^/polls/' . UUID . '/options$#',   'api_poll_add_option'],
+    ['POST', '#^/polls/' . UUID . '/answers$#',   'api_poll_answer'],
+    ['POST', '#^/polls/' . UUID . '/close$#',     'api_poll_close'],
+    ['POST', '#^/polls/' . UUID . '/draw$#',      'api_poll_draw'],
+    ['GET',  '#^/ideas$#',                        'api_ideas_list'],
+    ['POST', '#^/ideas$#',                        'api_ideas_create'],
+    ['POST', '#^/ideas/' . UUID . '/delete$#',    'api_ideas_delete'],
+];
+
+try {
+    foreach ($routes as [$verb, $pattern, $handler]) {
+        if (preg_match($pattern, $path, $matches)) {
+            if ($verb !== $method) {
+                continue;
+            }
+            if ($method !== 'GET') {
+                check_csrf();
+            }
+            $handler(...array_slice($matches, 1));
+        }
+    }
+    fail(404, 'not_found', 'Route inconnue.');
+} catch (ApiError $e) {
+    json_response(['error' => $e->errorCode, 'message' => $e->getMessage()], $e->status);
+} catch (Throwable $e) {
+    error_log('[on-vote] ' . $e);
+    json_response(['error' => 'server', 'message' => 'Erreur du serveur. Réessaie dans un instant.'], 500);
+}

@@ -1,0 +1,56 @@
+# Déploiement de production sur un serveur (VPS) avec Docker :
+#   - db    : PostgreSQL, données dans un volume persistant
+#   - app   : PHP + Apache (migrations appliquées au démarrage)
+#   - caddy : HTTPS automatique (certificat Let's Encrypt) pour DOMAIN
+#
+# Variables lues dans le fichier .env à côté de ce fichier :
+#   DOMAIN, POSTGRES_PASSWORD, FAMILY_SETUP_CODE (voir .env.example)
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: onvote
+      POSTGRES_DB: onvote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définis POSTGRES_PASSWORD dans .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onvote -d onvote"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      APP_URL: https://${DOMAIN:?Définis DOMAIN dans .env}
+      DATABASE_URL: postgres://onvote:${POSTGRES_PASSWORD}@db:5432/onvote
+      FAMILY_SETUP_CODE: ${FAMILY_SETUP_CODE:-}
+    # Accès direct réservé au serveur lui-même (diagnostic) ; le public passe par Caddy.
+    ports:
+      - "127.0.0.1:8080:80"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: caddy reverse-proxy --from ${DOMAIN} --to app:80
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

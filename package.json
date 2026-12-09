@@ -1,0 +1,11 @@
+{
+  "name": "on-vote",
+  "private": true,
+  "description": "Outils de test uniquement : l'application elle-même est en PHP, HTML et JS sans dépendance.",
+  "scripts": {
+    "test:e2e": "bash tests/run.sh"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}
