@@ -696,7 +696,7 @@ function viewPoll(container, pollId) {
   const proposeErrors = h('div');
   const ideasZone = h('div', {}, h('p', { class: 'muted' }, 'Chargement des idées…'));
   const freeInput = h('input', { type: 'text', id: 'free-proposal', maxlength: '80', placeholder: 'Écris ton idée', autocomplete: 'off' });
-  const filterZone = h('div');
+  const filterZone = h('div', { class: 'idea-filters' });
   const choiceZone = h('div');
   let ideaFilter = 'Tout';
   const readyButton = h('button', { type: 'submit', class: 'btn btn-block' }, '✋ Je suis prêt');
