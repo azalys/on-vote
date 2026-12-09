@@ -61,5 +61,11 @@ try {
     json_response(['error' => $e->errorCode, 'message' => $e->getMessage()], $e->status);
 } catch (Throwable $e) {
     error_log('[on-vote] ' . $e);
-    json_response(['error' => 'server', 'message' => 'Erreur du serveur. Réessaie dans un instant.'], 500);
+    // En développement, le détail aide à diagnostiquer (base absente, migrations…).
+    // En production, il reste uniquement dans le journal du serveur.
+    $message = 'Erreur du serveur. Réessaie dans un instant.';
+    if (!is_production()) {
+        $message .= ' Détail (visible en développement uniquement) : ' . $e->getMessage();
+    }
+    json_response(['error' => 'server', 'message' => $message], 500);
 }
