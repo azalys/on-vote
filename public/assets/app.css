@@ -215,6 +215,8 @@ input:focus, select:focus { border-color: var(--primary); outline: none; }
   margin-bottom: 12px;
 }
 .option.is-new { border: 2px solid var(--primary); }
+.option-mine { background: var(--surface-2); }
+.option-mine .option-meta { margin-bottom: 0; }
 .option-title { font-size: 1.15rem; font-weight: 800; margin: 0 0 2px; overflow-wrap: anywhere; }
 .option-meta { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; }
 .option-meta a { font-weight: 600; }
@@ -295,6 +297,24 @@ a.list-link { text-decoration: none; color: inherit; display: block; }
 }
 .picker-item[aria-pressed="true"] .picker-check { border-color: var(--primary); color: var(--primary); }
 .picker-item[aria-pressed="true"] .picker-check::after { content: "✓"; }
+/* Choix unique (proposition) : bouton radio */
+.picker-item[aria-checked="true"] { border-color: var(--primary); background: var(--primary-soft); }
+.picker-radio { border-radius: 50%; }
+.picker-item[aria-checked="true"] .picker-radio { border-color: var(--primary); }
+.picker-item[aria-checked="true"] .picker-radio::after {
+  content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--primary);
+}
+
+/* Glisser vers la gauche pour supprimer (historique) */
+.swipe-item { position: relative; overflow: hidden; padding: 0; display: block; }
+.swipe-content {
+  position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 0; background: var(--surface); touch-action: pan-y; user-select: none; -webkit-user-select: none;
+}
+.swipe-delete {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 104px; border: 0;
+  background: var(--danger); color: #fff; font-weight: 800; font-size: 0.95rem; cursor: pointer;
+}
 
 /* Appareils (réglages administrateur) */
 .device-item { padding: 14px 0; border-bottom: 1px solid var(--border); }

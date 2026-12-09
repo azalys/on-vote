@@ -8,7 +8,6 @@ const ANSWERS = [
   { value: 1, label: 'Ça me va', emoji: '👍' },
   { value: 0, label: 'Pas ce soir', emoji: '🌙' },
 ];
-const QUESTION_IDEAS = ['On regarde quoi ce soir ?', 'On joue à quoi ?', 'On sort où ce week-end ?', 'On mange quoi ?'];
 
 const $app = document.getElementById('app');
 const $header = document.getElementById('app-header');
@@ -307,16 +306,22 @@ window.addEventListener('beforeinstallprompt', (event) => {
 /* Accueil                                                            */
 /* ------------------------------------------------------------------ */
 
-function memberStatusList(members, { closed = false, counted = [] } = {}) {
+function memberStatusList(members, { phase = 'vote', counted = [] } = {}) {
   return h('ul', { class: 'members' }, members.map((m) => {
     let status;
-    let done = m.complete;
-    if (closed) {
+    let done;
+    if (phase === 'closed') {
       done = counted.includes(m.name);
       status = done ? '✓ compté' : 'non compté';
-    } else if (m.complete) status = '✓ a terminé';
-    else if (m.answered > 0) status = `en cours`;
-    else status = 'pas encore';
+    } else if (phase === 'propose') {
+      done = m.ready;
+      status = m.ready ? '✓ prêt' : 'réfléchit…';
+    } else {
+      done = m.complete;
+      if (m.complete) status = '✓ a voté';
+      else if (m.answered > 0) status = 'en cours';
+      else status = 'pas encore';
+    }
     return h('li', { class: 'member' + (done ? ' done' : '') },
       avatar(m.name, m.id),
       h('div', { class: 'member-text' },
@@ -352,21 +357,28 @@ function viewHome(container) {
         h('div', { class: 'card center' },
           h('span', { class: 'emoji', 'aria-hidden': 'true' }, '🍿'),
           h('h1', {}, 'Pas de vote en cours'),
-          h('p', { class: 'muted' }, 'Film, jeu de société, sortie… Lance une question et chacun donne son avis.'),
+          h('p', { class: 'muted' }, 'Choisis un ou plusieurs thèmes : chacun propose une idée, puis toute la famille vote.'),
           h('a', { class: 'btn btn-block', href: '#/nouveau' }, '＋ Lancer un vote')));
       return;
     }
-    const iAmDone = poll.myRemaining === 0;
+    let line;
+    let action;
+    if (poll.phase === 'propose') {
+      line = `Propositions · ${poll.readyCount} sur ${poll.members.length} prêts`;
+      action = poll.myReady ? 'Voir qui est prêt' : '💡 Faire ma proposition';
+    } else {
+      line = `Vote · ${poll.completeCount} sur ${poll.members.length} ont voté · ${plural(poll.optionCount, 'proposition')}`;
+      action = poll.myRemaining === 0 ? 'Voir le vote' : `Voter (${plural(poll.myRemaining, 'proposition')} à évaluer)`;
+    }
     currentZone.replaceChildren(
       h('section', { class: 'card card-highlight', 'aria-labelledby': 'current-title' },
         h('p', { class: 'muted small' }, `Vote en cours · lancé par ${poll.createdBy}`),
         h('h1', { id: 'current-title' }, poll.question),
-        h('p', { class: 'progress-line' },
-          `${poll.completeCount} sur ${poll.members.length} ont répondu à tout · ${plural(poll.optionCount, 'proposition')}`),
-        memberStatusList(poll.members),
+        poll.themes.length ? h('div', { class: 'chips' }, poll.themes.map((t) => h('span', { class: 'tag' }, t))) : '',
+        h('p', { class: 'progress-line' }, line),
+        memberStatusList(poll.members, { phase: poll.phase }),
         h('div', { class: 'stack' },
-          h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` },
-            iAmDone ? 'Voir le vote' : `Voter (${plural(poll.myRemaining, 'proposition')} à évaluer)`))),
+          h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` }, action))),
       h('button', { class: 'btn btn-secondary btn-block', disabled: true }, '＋ Lancer un vote'),
       h('p', { class: 'hint center' }, 'Un seul vote à la fois : termine celui-ci pour en lancer un autre.'));
   }
@@ -376,25 +388,99 @@ function viewHome(container) {
       h('section', { class: 'card' },
         h('h2', {}, 'Votes précédents'),
         polls.length
-          ? h('ul', { class: 'list' }, polls.map(historyItem))
+          ? h('ul', { class: 'list' }, polls.map((p) => historyItem(p, () => { last = ''; refresh(); })))
           : h('p', { class: 'muted' }, 'Aucun vote terminé pour l\'instant.'),
-        polls.length ? h('a', { class: 'btn btn-ghost btn-block', href: '#/historique' }, 'Tout l\'historique') : null));
+        polls.some((p) => p.canDelete) ? h('p', { class: 'hint' }, 'Glisse un vote vers la gauche pour le supprimer.') : '',
+        polls.length ? h('a', { class: 'btn btn-ghost btn-block', href: '#/historique' }, 'Tout l\'historique') : ''));
   }
 
   refresh();
   return { refresh };
 }
 
-function historyItem(poll) {
+/**
+ * Élément d'historique. S'il peut être supprimé, on le glisse vers la gauche
+ * pour faire apparaître le bouton « Supprimer » (au clavier : le bouton
+ * devient visible quand il reçoit le focus).
+ */
+function historyItem(poll, onDeleted) {
   const result = poll.winner
     ? `🏆 ${poll.winner}`
     : poll.pendingDraw ? '🎲 Égalité, tirage au sort à faire' : '—';
-  return h('li', { class: 'list-item' },
-    h('a', { class: 'list-link list-item-main', href: `#/vote/${poll.id}` },
-      h('div', { class: 'list-item-title' }, poll.question),
-      h('div', { class: 'small' }, result),
-      h('div', { class: 'small muted' }, `${formatDate(poll.closedAt)} · ${plural(poll.counted, 'bulletin')} compté${poll.counted > 1 ? 's' : ''}`)),
-    h('span', { 'aria-hidden': 'true' }, '›'));
+  const link = h('a', { class: 'list-link list-item-main', href: `#/vote/${poll.id}` },
+    h('div', { class: 'list-item-title' }, poll.question),
+    h('div', { class: 'small' }, result),
+    h('div', { class: 'small muted' }, `${formatDate(poll.closedAt)} · ${plural(poll.counted, 'bulletin')} compté${poll.counted > 1 ? 's' : ''}`));
+  const content = h('div', { class: 'swipe-content' }, link, h('span', { 'aria-hidden': 'true' }, '›'));
+  if (!poll.canDelete) return h('li', { class: 'list-item' }, content);
+
+  const deleteButton = h('button', { type: 'button', class: 'swipe-delete', 'aria-label': `Supprimer « ${poll.question} » de l'historique` }, '🗑 Supprimer');
+  const item = h('li', { class: 'list-item swipe-item' }, deleteButton, content);
+  const OPEN = -104;
+  let startX = 0;
+  let startY = 0;
+  let offset = 0;
+  let base = 0;
+  let dragging = false;
+  let moved = false;
+
+  const setOffset = (x, animate) => {
+    offset = x;
+    content.style.transition = animate ? 'transform .2s ease' : 'none';
+    content.style.transform = x ? `translateX(${x}px)` : '';
+    item.classList.toggle('swipe-open', x <= OPEN / 2);
+  };
+
+  content.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    dragging = true;
+    moved = false;
+    startX = event.clientX;
+    startY = event.clientY;
+    base = offset;
+  });
+  content.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (!moved && Math.abs(dx) < 8) return;
+    if (!moved && Math.abs(dy) > Math.abs(dx)) { dragging = false; return; } // défilement vertical
+    moved = true;
+    content.setPointerCapture?.(event.pointerId);
+    setOffset(Math.max(OPEN - 20, Math.min(0, base + dx)), false);
+  });
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    if (moved) setOffset(offset < OPEN / 2 ? OPEN : 0, true);
+  };
+  content.addEventListener('pointerup', end);
+  content.addEventListener('pointercancel', end);
+  // Après un glissement, le relâchement ne doit pas ouvrir le vote.
+  link.addEventListener('click', (event) => {
+    if (moved || offset !== 0) {
+      event.preventDefault();
+      if (!moved) setOffset(0, true);
+      moved = false;
+    }
+  });
+  deleteButton.addEventListener('focus', () => setOffset(OPEN, true));
+  deleteButton.addEventListener('click', async () => {
+    if (!confirm(`Supprimer « ${poll.question} » de l'historique ? C'est définitif, pour toute la famille.`)) {
+      setOffset(0, true);
+      return;
+    }
+    try {
+      await api(`polls/${poll.id}/delete`, {});
+      item.remove();
+      toast('Vote supprimé de l\'historique');
+      onDeleted?.();
+    } catch (error) {
+      toast(error.message, true);
+      setOffset(0, true);
+    }
+  });
+  return item;
 }
 
 function viewHistory(container) {
@@ -408,7 +494,9 @@ function viewHistory(container) {
       if (json === last) return;
       last = json;
       zone.replaceChildren(data.polls.length
-        ? h('div', { class: 'card' }, h('ul', { class: 'list' }, data.polls.map(historyItem)))
+        ? h('div', { class: 'card' },
+            h('ul', { class: 'list' }, data.polls.map((p) => historyItem(p, () => { last = ''; refresh(); }))),
+            data.polls.some((p) => p.canDelete) ? h('p', { class: 'hint' }, 'Glisse un vote vers la gauche pour le supprimer.') : '')
         : h('div', { class: 'empty' }, h('span', { class: 'emoji' }, '📜'), 'Les votes terminés apparaîtront ici.'));
     } catch (error) {
       if (error.status !== 401) zone.replaceChildren(notice('error', error.message));
@@ -529,126 +617,54 @@ function viewReserve(container) {
   return { refresh };
 }
 
-/** Liste d'idées de la réserve à cocher (création de vote) ou à ajouter (vote en cours). */
-function ideaPicker(ideas, { isPicked, onPick, exclude = () => false }) {
-  const available = ideas.filter((i) => !exclude(i));
-  if (!available.length) {
-    return h('p', { class: 'muted' }, ideas.length ? 'Toutes les idées de la réserve sont déjà proposées.' : 'La réserve est vide. Ajoute des idées dans l\'onglet Réserve.');
-  }
-  return h('div', {}, available.map((idea) => {
-    const button = h('button', {
-      type: 'button', class: 'picker-item', 'aria-pressed': String(isPicked(idea)),
-      onclick: () => {
-        onPick(idea);
-        button.setAttribute('aria-pressed', String(isPicked(idea)));
-      },
-    },
-    h('span', { class: 'picker-check', 'aria-hidden': 'true' }),
-    h('span', {}, h('strong', {}, idea.title), h('br'), h('span', { class: 'small muted' }, idea.category)));
-    return button;
-  }));
-}
-
 /* ------------------------------------------------------------------ */
 /* Nouveau vote                                                       */
 /* ------------------------------------------------------------------ */
 
 function viewNewPoll(container) {
-  const picked = new Map(); // id → idée de la réserve
-  let ideas = null;
-
+  const categories = state.session.categories;
+  const themes = new Set();
   const errors = h('div');
-  const question = h('input', { type: 'text', id: 'question', maxlength: '120', required: true, placeholder: 'On regarde quoi ce soir ?', autocomplete: 'off' });
-  const suggestions = h('div', { class: 'chips' }, QUESTION_IDEAS.map((q) =>
-    h('button', { type: 'button', class: 'chip', onclick: () => { question.value = q; question.focus(); } }, q)));
+  const question = h('input', { type: 'text', id: 'question', maxlength: '120', placeholder: 'On fait quoi samedi ?', autocomplete: 'off' });
 
-  const optionsZone = h('div');
-  const textOptions = [];
-  function addTextOption(value = '') {
-    const input = h('input', { type: 'text', maxlength: '80', placeholder: `Option ${textOptions.length + 1}`, autocomplete: 'off', 'aria-label': 'Option' });
-    input.value = value;
-    textOptions.push(input);
-    drawOptions();
-    return input;
-  }
-  function drawOptions() {
-    optionsZone.replaceChildren(
-      ...[...picked.values()].map((idea) =>
-        h('div', { class: 'input-row' },
-          h('input', { type: 'text', value: idea.title, readonly: true, 'aria-label': 'Option venant de la réserve' }),
-          h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Retirer ${idea.title}`, onclick: () => { picked.delete(idea.id); drawOptions(); drawPicker(); } }, '×'))),
-      ...textOptions.map((input, i) =>
-        h('div', { class: 'input-row' }, input,
-          textOptions.length + picked.size > 2
-            ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Retirer cette option', onclick: () => { textOptions.splice(i, 1); drawOptions(); } }, '×')
-            : null)));
-  }
+  const themeZone = h('div', { class: 'chips', role: 'group', 'aria-label': 'Thèmes du vote' });
+  const drawThemes = () => themeZone.replaceChildren(...categories.map((c) =>
+    h('button', {
+      type: 'button', class: 'chip', 'aria-pressed': String(themes.has(c)),
+      onclick: () => { themes.has(c) ? themes.delete(c) : themes.add(c); drawThemes(); },
+    }, c)));
+  drawThemes();
 
-  const pickerZone = h('div', { hidden: true });
-  const pickerButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, '💡 Piocher dans la réserve');
-  pickerButton.addEventListener('click', async () => {
-    pickerZone.hidden = !pickerZone.hidden;
-    if (!pickerZone.hidden && !ideas) {
-      pickerZone.replaceChildren(h('p', { class: 'muted' }, 'Chargement…'));
-      try {
-        ideas = (await api('ideas')).ideas;
-      } catch (error) {
-        pickerZone.replaceChildren(notice('error', error.message));
-        return;
-      }
-    }
-    drawPicker();
-  });
-  function drawPicker() {
-    if (!ideas || pickerZone.hidden) return;
-    pickerZone.replaceChildren(ideaPicker(ideas, {
-      isPicked: (idea) => picked.has(idea.id),
-      onPick: (idea) => {
-        if (picked.has(idea.id)) picked.delete(idea.id);
-        else picked.set(idea.id, idea);
-        // On retire une ligne vide pour garder le formulaire compact.
-        const empty = textOptions.findIndex((i) => !i.value.trim());
-        if (picked.has(idea.id) && empty >= 0 && textOptions.length + picked.size > 2) textOptions.splice(empty, 1);
-        drawOptions();
-      },
-    }));
-  }
-
-  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Ouvrir le vote');
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Lancer le vote');
   const form = h('form', { novalidate: true },
     h('h1', {}, 'Nouveau vote'),
     errors,
     h('section', { class: 'card' },
-      h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'question' }, 'La question'), question),
-      suggestions),
+      h('h2', {}, 'Les thèmes'),
+      h('p', { class: 'hint' }, 'Un ou plusieurs. Chacun pourra piocher une idée de la réserve dans ces thèmes, ou écrire la sienne.'),
+      themeZone),
     h('section', { class: 'card' },
-      h('h2', {}, 'Les propositions'),
-      h('p', { class: 'hint' }, 'Au moins deux. Tout le monde pourra en ajouter pendant le vote.'),
-      optionsZone,
-      h('div', { class: 'btn-row' },
-        h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => addTextOption().focus() }, '＋ Ajouter une option')),
-      h('div', { class: 'stack' }, pickerButton, pickerZone)),
+      h('div', { class: 'form-group' },
+        h('label', { class: 'field', for: 'question' }, 'La question (facultatif)'), question,
+        h('p', { class: 'hint' }, 'Sans question, le titre reprend les thèmes.'))),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Comment ça marche'),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'Chacun choisit une proposition et appuie sur « Je suis prêt ».'),
+        h('li', {}, 'Quand tout le monde est prêt, les propositions sont dévoilées.'),
+        h('li', {}, 'Chacun vote pour les propositions des autres (pas la sienne).'))),
     h('div', { class: 'sticky-actions' }, submit));
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const options = [
-      ...[...picked.values()].map((idea) => ({ ideaId: idea.id })),
-      ...textOptions.map((i) => i.value.trim()).filter(Boolean).map((label) => ({ label })),
-    ];
-    if (!question.value.trim()) {
-      errorBox(errors).show('Écris la question.');
-      question.focus();
-      return;
-    }
-    if (options.length < 2) {
-      errorBox(errors).show('Il faut au moins deux propositions pour ouvrir le vote.');
+    if (!themes.size) {
+      errorBox(errors).show('Choisis au moins un thème.');
       return;
     }
     busy(submit, async () => {
       try {
-        const poll = await api('polls', { question: question.value, options });
-        toast('Vote ouvert !');
+        const poll = await api('polls', { question: question.value, themes: [...themes] });
+        toast('Vote lancé : à chacun sa proposition !');
         go(`#/vote/${poll.id}`, true);
       } catch (error) {
         errorBox(errors).show(error.message);
@@ -657,8 +673,6 @@ function viewNewPoll(container) {
     });
   });
 
-  addTextOption();
-  addTextOption();
   container.append(form);
 }
 
@@ -669,105 +683,97 @@ function viewNewPoll(container) {
 function viewPoll(container, pollId) {
   let data = null;
   let last = '';
-  let knownIds = null;          // propositions déjà vues sur cet écran
-  let focusIds = new Set();     // propositions à évaluer en priorité
-  const newIds = new Set();     // ajoutées pendant que l'écran était ouvert
-  const pending = new Map();    // réponses en cours d'envoi : optionId → valeur
-  let othersOpen = false;
   let ideas = null;
+  let choice = null;            // idée choisie dans la réserve (phase propositions)
+  const pending = new Map();    // réponses en cours d'envoi : optionId → valeur
 
   const headZone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
   const bodyZone = h('div');
   const membersZone = h('div');
   const actionsZone = h('div');
 
-  // Formulaire d'ajout : construit une seule fois pour ne jamais perdre la saisie.
-  const addErrors = h('div');
-  const addInput = h('input', { type: 'text', id: 'add-option', maxlength: '80', placeholder: 'Une autre idée ?', autocomplete: 'off', 'aria-label': 'Nouvelle proposition' });
-  const addButton = h('button', { type: 'submit', class: 'btn' }, 'Ajouter');
-  const pickerZone = h('div', { hidden: true });
-  const addForm = h('form', { class: 'card', novalidate: true },
-    h('h2', {}, 'Ajouter une idée'),
-    addErrors,
-    h('div', { class: 'input-row' }, addInput, addButton),
-    h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: togglePicker }, '💡 Piocher dans la réserve'),
-    pickerZone);
-  const addZone = h('div', { hidden: true }, addForm);
+  // Formulaire de proposition : construit une seule fois pour ne jamais perdre la saisie.
+  const proposeErrors = h('div');
+  const ideasZone = h('div', {}, h('p', { class: 'muted' }, 'Chargement des idées…'));
+  const freeInput = h('input', { type: 'text', id: 'free-proposal', maxlength: '80', placeholder: 'Écris ton idée', autocomplete: 'off' });
+  const readyButton = h('button', { type: 'submit', class: 'btn btn-block' }, '✋ Je suis prêt');
+  const proposeForm = h('form', { class: 'card', novalidate: true },
+    h('h2', {}, 'Ta proposition'),
+    h('p', { class: 'hint' }, 'Choisis une seule idée. Les autres ne la verront qu\'une fois tout le monde prêt.'),
+    proposeErrors,
+    ideasZone,
+    h('div', { class: 'form-group' },
+      h('label', { class: 'field', for: 'free-proposal' }, 'Ou autre chose'), freeInput),
+    readyButton);
+  const proposeZone = h('div', { hidden: true }, proposeForm);
 
-  addForm.addEventListener('submit', (event) => {
+  freeInput.addEventListener('input', () => {
+    if (freeInput.value.trim() && choice) {
+      choice = null;
+      drawIdeas();
+    }
+  });
+
+  proposeForm.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!addInput.value.trim()) {
-      addInput.focus();
+    const label = freeInput.value.trim();
+    if (!choice && !label) {
+      errorBox(proposeErrors).show('Choisis une idée dans la liste ou écris la tienne.');
       return;
     }
-    busy(addButton, async () => {
+    busy(readyButton, async () => {
       try {
-        apply(await api(`polls/${pollId}/options`, { label: addInput.value }));
-        addInput.value = '';
-        errorBox(addErrors).clear();
-        toast('Idée ajoutée au vote');
+        apply(await api(`polls/${pollId}/proposal`, choice ? { ideaId: choice.id } : { label }));
+        errorBox(proposeErrors).clear();
+        toast(data.phase === 'vote' ? 'Tout le monde est prêt : place au vote !' : 'C\'est noté, tu es prêt !');
       } catch (error) {
-        errorBox(addErrors).show(error.message);
+        errorBox(proposeErrors).show(error.message);
       }
     });
   });
 
-  async function togglePicker() {
-    pickerZone.hidden = !pickerZone.hidden;
-    if (pickerZone.hidden) return;
-    if (!ideas) {
-      pickerZone.replaceChildren(h('p', { class: 'muted' }, 'Chargement…'));
-      try {
-        ideas = (await api('ideas')).ideas;
-      } catch (error) {
-        pickerZone.replaceChildren(notice('error', error.message));
-        return;
-      }
+  async function loadIdeas() {
+    if (ideas) return;
+    try {
+      ideas = (await api('ideas')).ideas;
+    } catch (error) {
+      ideasZone.replaceChildren(notice('error', error.message));
+      return;
     }
-    drawPicker();
-  }
-  function drawPicker() {
-    if (!ideas || pickerZone.hidden || !data) return;
-    const labels = new Set(data.options.map((o) => o.label.toLowerCase()));
-    pickerZone.replaceChildren(ideaPicker(ideas, {
-      isPicked: () => false,
-      exclude: (idea) => labels.has(idea.title.toLowerCase()),
-      onPick: async (idea) => {
-        try {
-          apply(await api(`polls/${pollId}/options`, { ideaId: idea.id }));
-          toast(`« ${idea.title} » ajouté au vote`);
-          drawPicker();
-        } catch (error) {
-          errorBox(addErrors).show(error.message);
-        }
-      },
-    }));
+    drawIdeas();
   }
 
-  container.append(headZone, bodyZone, addZone, membersZone, actionsZone);
+  function drawIdeas() {
+    if (!ideas || !data) return;
+    const available = ideas.filter((i) => data.themes.includes(i.category));
+    if (!available.length) {
+      ideasZone.replaceChildren(h('p', { class: 'muted' },
+        `Aucune idée de la réserve dans ${data.themes.length > 1 ? 'ces thèmes' : 'ce thème'}. Écris la tienne ci-dessous.`));
+      return;
+    }
+    ideasZone.replaceChildren(h('div', { role: 'radiogroup', 'aria-label': 'Idées de la réserve' }, available.map((idea) =>
+      h('button', {
+        type: 'button', class: 'picker-item', role: 'radio', 'aria-checked': String(choice?.id === idea.id),
+        onclick: () => {
+          choice = choice?.id === idea.id ? null : idea;
+          if (choice) freeInput.value = '';
+          errorBox(proposeErrors).clear();
+          drawIdeas();
+        },
+      },
+      h('span', { class: 'picker-check picker-radio', 'aria-hidden': 'true' }),
+      h('span', {}, h('strong', {}, idea.title), h('br'), h('span', { class: 'small muted' }, idea.category))))));
+  }
+
+  container.append(headZone, bodyZone, proposeZone, membersZone, actionsZone);
 
   function apply(next) {
     const json = JSON.stringify(next);
     if (json === last) return;
     last = json;
-    const previous = data;
+    const wasProposing = data?.phase === 'propose';
     data = next;
-    const ids = data.options.map((o) => o.id);
-    if (!knownIds) {
-      focusIds = new Set(data.options.filter((o) => o.myAnswer === null).map((o) => o.id));
-      // Si j'avais déjà tout évalué sauf des nouveautés, on les signale.
-      if (focusIds.size && focusIds.size < ids.length) focusIds.forEach((id) => newIds.add(id));
-    } else {
-      const added = data.options.filter((o) => !knownIds.has(o.id) && o.myAnswer === null);
-      // Si j'avais déjà tout évalué, je ne retrouve que les nouvelles propositions.
-      const wasComplete = previous && previous.options.length > 0 && previous.options.every((o) => o.myAnswer !== null);
-      if (added.length && wasComplete) focusIds = new Set();
-      for (const option of added) {
-        focusIds.add(option.id);
-        newIds.add(option.id);
-      }
-    }
-    knownIds = new Set(ids);
+    if (wasProposing && data.phase === 'vote') toast('Tout le monde est prêt : place au vote !');
     render();
   }
 
@@ -791,7 +797,7 @@ function viewPoll(container, pollId) {
       const next = await api(`polls/${pollId}/answers`, { optionId: option.id, value });
       pending.delete(option.id);
       apply(next);
-      if (next.closed) toast('Tout le monde a répondu : voici le résultat !');
+      if (next.closed) toast('Tout le monde a voté : voici le résultat !');
     } catch (error) {
       pending.delete(option.id);
       toast(error.message, true);
@@ -801,13 +807,16 @@ function viewPoll(container, pollId) {
   }
 
   function optionCard(option) {
+    if (option.mine) {
+      return h('article', { class: 'option option-mine', 'aria-label': option.label },
+        h('h3', { class: 'option-title' }, option.label),
+        h('div', { class: 'option-meta' }, '⭐ Ta proposition : tu ne votes pas pour elle',
+          option.url ? [' · ', h('a', { href: option.url, target: '_blank', rel: 'noopener noreferrer' }, 'voir le lien ↗')] : ''));
+    }
     const current = myAnswer(option);
-    const isNew = newIds.has(option.id) && option.myAnswer === null;
-    return h('article', { class: 'option' + (isNew ? ' is-new' : ''), 'aria-label': option.label },
-      h('h3', { class: 'option-title' }, isNew ? h('span', { class: 'badge-new' }, 'Nouveau') : null, option.label),
-      h('div', { class: 'option-meta' },
-        `proposé par ${option.addedBy}`,
-        option.url ? [' · ', h('a', { href: option.url, target: '_blank', rel: 'noopener noreferrer' }, 'voir le lien ↗')] : null),
+    return h('article', { class: 'option', 'aria-label': option.label },
+      h('h3', { class: 'option-title' }, option.label),
+      option.url ? h('div', { class: 'option-meta' }, h('a', { href: option.url, target: '_blank', rel: 'noopener noreferrer' }, 'voir le lien ↗')) : '',
       h('div', { class: 'answers', role: 'group', 'aria-label': `Mon avis sur ${option.label}` },
         ANSWERS.map((a) => h('button', {
           type: 'button',
@@ -819,80 +828,136 @@ function viewPoll(container, pollId) {
 
   function render() {
     if (!data) return;
-    const me = data.members.find((m) => m.isMe);
+    const labels = { propose: 'Propositions en cours', vote: 'Vote en cours', closed: `Vote terminé · ${formatDate(data.closedAt)}` };
     headZone.replaceChildren(
-      h('p', { class: 'muted small' },
-        data.closed ? `Vote terminé · ${formatDate(data.closedAt)}` : `Vote en cours · lancé par ${data.createdBy.name}`),
-      h('h1', {}, data.question));
+      h('p', { class: 'muted small' }, labels[data.phase], data.phase !== 'closed' ? ` · lancé par ${data.createdBy.name}` : ''),
+      h('h1', {}, data.question),
+      data.themes.length ? h('div', { class: 'chips' }, data.themes.map((t) => h('span', { class: 'tag' }, t))) : '');
 
-    if (data.closed) {
-      renderResults();
-      addZone.hidden = true;
+    proposeZone.hidden = !(data.phase === 'propose' && !data.mySubmission);
+    if (data.phase === 'propose') {
+      renderProposing();
+      if (!proposeZone.hidden) loadIdeas().then(drawIdeas);
+    } else if (data.phase === 'vote') {
+      renderVoting();
     } else {
-      renderVoting(me);
-      addZone.hidden = !data.canAddOption;
-      drawPicker();
+      renderResults();
     }
 
+    const titles = {
+      propose: `Qui est prêt ? ${data.readyCount}/${data.memberCount}`,
+      vote: `Qui a voté ? ${data.completeCount}/${data.memberCount}`,
+      closed: 'Participation',
+    };
+    const hints = {
+      propose: 'Les propositions restent secrètes jusqu\'à ce que tout le monde soit prêt.',
+      vote: 'Les choix des autres restent secrets jusqu\'à la fin du vote.',
+    };
     membersZone.replaceChildren(h('section', { class: 'card' },
-      h('h2', {}, data.closed ? 'Participation' : `Qui a répondu ? ${data.completeCount}/${data.memberCount}`),
-      !data.closed ? h('p', { class: 'hint' }, 'Les choix des autres restent secrets jusqu\'à la fin du vote.') : null,
-      memberStatusList(data.members, { closed: data.closed, counted: data.result?.countedNames || [] })));
+      h('h2', {}, titles[data.phase]),
+      hints[data.phase] ? h('p', { class: 'hint' }, hints[data.phase]) : '',
+      memberStatusList(data.members, { phase: data.phase, counted: data.result?.countedNames || [] })));
 
-    actionsZone.replaceChildren();
-    if (!data.closed && data.canManage) {
-      const closeButton = h('button', { type: 'button', class: 'btn btn-danger btn-block', disabled: !data.canClose },
-        'Clôturer le vote maintenant');
-      closeButton.addEventListener('click', () => {
-        const count = data.completeCount;
-        if (!confirm(`Clôturer maintenant ? Seuls les ${plural(count, 'bulletin complet', 'bulletins complets')} (sur ${data.memberCount}) seront comptés.`)) return;
-        busy(closeButton, async () => {
-          try {
-            apply(await api(`polls/${pollId}/close`, {}));
-          } catch (error) {
-            toast(error.message, true);
-          }
-        });
-      });
-      actionsZone.append(h('section', { class: 'card' },
-        h('h2', {}, 'Clôturer plus tôt'),
-        h('p', { class: 'hint' }, data.canClose
-          ? `Le vote se termine tout seul quand les ${data.memberCount} ont tout évalué. Tu peux aussi le clôturer maintenant : seuls les bulletins complets (${data.completeCount}) seront comptés.`
-          : 'Possible dès qu\'au moins une personne a répondu à toutes les propositions.'),
-        closeButton));
-    }
+    renderActions();
   }
 
-  function renderVoting(me) {
-    const remaining = data.options.filter((o) => myAnswer(o) === null).length;
-    const focus = data.options.filter((o) => focusIds.has(o.id));
-    const others = data.options.filter((o) => !focusIds.has(o.id));
-    const parts = [];
+  function renderProposing() {
+    if (!data.mySubmission) {
+      bodyZone.replaceChildren();
+      return;
+    }
+    const changeButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Changer ma proposition');
+    changeButton.addEventListener('click', () => busy(changeButton, async () => {
+      try {
+        const previous = data.mySubmission;
+        const next = await api(`polls/${pollId}/proposal/withdraw`, {});
+        choice = previous.ideaId ? { id: previous.ideaId } : null;
+        freeInput.value = previous.ideaId ? '' : previous.label;
+        apply(next);
+        drawIdeas();
+      } catch (error) {
+        toast(error.message, true);
+      }
+    }));
+    const waiting = data.memberCount - data.readyCount;
+    bodyZone.replaceChildren(
+      notice('success',
+        h('p', {}, h('strong', {}, '✓ Tu es prêt !'), ' Ta proposition : ', h('strong', {}, data.mySubmission.label)),
+        h('p', {}, waiting > 0 ? `On attend encore ${plural(waiting, 'personne')}. Le vote s'ouvrira tout seul.` : 'Le vote va s\'ouvrir.')),
+      changeButton);
+  }
 
+  function renderVoting() {
+    const toRate = data.options.filter((o) => !o.mine);
+    const remaining = toRate.filter((o) => myAnswer(o) === null).length;
+    const parts = [];
     if (remaining === 0) {
       parts.push(notice('success', h('p', {}, h('strong', {}, '✓ C\'est tout bon !'),
         ' Tu peux changer d\'avis jusqu\'à la clôture du vote.')));
     } else {
       parts.push(h('p', { class: 'progress-line' }, `Encore ${plural(remaining, 'proposition')} à évaluer`));
     }
-
-    if (focus.length) {
-      if (others.length && [...focusIds].some((id) => newIds.has(id))) {
-        parts.push(notice('info', 'Une nouvelle idée a été ajoutée : il te reste juste celle-ci à évaluer.'));
-      }
-      parts.push(...focus.map(optionCard));
-      if (others.length) {
-        const details = h('details', { class: 'my-answers' },
-          h('summary', {}, `Mes autres réponses (${others.length})`),
-          others.map(optionCard));
-        details.open = othersOpen;
-        details.addEventListener('toggle', () => (othersOpen = details.open));
-        parts.push(details);
-      }
-    } else {
-      parts.push(...data.options.map(optionCard));
-    }
+    parts.push(...toRate.map(optionCard), ...data.options.filter((o) => o.mine).map(optionCard));
     bodyZone.replaceChildren(...parts);
+  }
+
+  function renderActions() {
+    actionsZone.replaceChildren();
+    if (!data.canManage || data.phase === 'closed') return;
+
+    if (data.phase === 'propose') {
+      const startButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block', disabled: !data.canStart }, 'Ouvrir le vote sans attendre');
+      startButton.addEventListener('click', () => {
+        if (!confirm(`Ouvrir le vote maintenant avec les propositions des ${data.readyCount} personnes prêtes ?`)) return;
+        busy(startButton, async () => {
+          try {
+            apply(await api(`polls/${pollId}/start`, {}));
+          } catch (error) {
+            toast(error.message, true);
+          }
+        });
+      });
+      const cancelButton = h('button', { type: 'button', class: 'btn btn-danger btn-block' }, 'Annuler ce vote');
+      cancelButton.addEventListener('click', () => {
+        if (!confirm('Annuler ce vote ? Les propositions seront perdues.')) return;
+        busy(cancelButton, async () => {
+          try {
+            await api(`polls/${pollId}/cancel`, {});
+            toast('Vote annulé');
+            go('#/', true);
+          } catch (error) {
+            toast(error.message, true);
+          }
+        });
+      });
+      actionsZone.append(h('section', { class: 'card stack' },
+        h('h2', {}, 'Quelqu\'un ne répond pas ?'),
+        h('p', { class: 'hint' }, data.canStart
+          ? 'Tu peux ouvrir le vote avec les propositions déjà faites. Ceux qui n\'ont rien proposé voteront quand même.'
+          : 'Possible dès que deux personnes sont prêtes.'),
+        startButton, cancelButton));
+      return;
+    }
+
+    const closeButton = h('button', { type: 'button', class: 'btn btn-danger btn-block', disabled: !data.canClose },
+      'Clôturer le vote maintenant');
+    closeButton.addEventListener('click', () => {
+      const count = data.completeCount;
+      if (!confirm(`Clôturer maintenant ? Seuls les ${plural(count, 'bulletin complet', 'bulletins complets')} (sur ${data.memberCount}) seront comptés.`)) return;
+      busy(closeButton, async () => {
+        try {
+          apply(await api(`polls/${pollId}/close`, {}));
+        } catch (error) {
+          toast(error.message, true);
+        }
+      });
+    });
+    actionsZone.append(h('section', { class: 'card' },
+      h('h2', {}, 'Clôturer plus tôt'),
+      h('p', { class: 'hint' }, data.canClose
+        ? `Le vote se termine tout seul quand les ${data.memberCount} ont voté. Tu peux aussi le clôturer maintenant : seuls les bulletins complets (${data.completeCount}) seront comptés.`
+        : 'Possible dès qu\'au moins une personne a évalué toutes les propositions.'),
+      closeButton));
   }
 
   function renderResults() {
@@ -900,13 +965,15 @@ function viewPoll(container, pollId) {
     const byId = Object.fromEntries(data.options.map((o) => [o.id, o]));
     const parts = [];
     const tied = r.tiedOptionIds.map((id) => byId[id]?.label).filter(Boolean);
+    const by = (id) => (byId[id]?.proposedBy?.length ? `proposé par ${byId[id].proposedBy.join(' et ')}` : '');
 
     if (r.winnerId) {
       parts.push(h('section', { class: 'winner', 'aria-live': 'polite' },
         h('div', { 'aria-hidden': 'true' }, r.drawn ? '🎲' : '🏆'),
         h('div', { class: 'muted small' }, r.drawn ? `Tiré au sort par ${r.drawnBy} parmi ${tied.join(', ')}` : 'Le choix de la famille'),
         h('div', { class: 'winner-label' }, byId[r.winnerId]?.label || ''),
-        byId[r.winnerId]?.url ? h('a', { href: byId[r.winnerId].url, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvrir le lien ↗') : null));
+        h('div', { class: 'small muted' }, by(r.winnerId)),
+        byId[r.winnerId]?.url ? h('a', { href: byId[r.winnerId].url, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvrir le lien ↗') : ''));
     } else if (tied.length > 1) {
       const drawButton = h('button', { type: 'button', class: 'btn btn-block' }, '🎲 Tirer au sort');
       drawButton.addEventListener('click', () => busy(drawButton, async () => {
@@ -926,12 +993,13 @@ function viewPoll(container, pollId) {
 
     parts.push(h('section', { class: 'card' },
       h('h2', {}, 'Classement'),
-      h('p', { class: 'hint' }, 'Les propositions avec le moins de « Pas ce soir » passent devant ; à égalité, celles avec le plus de « Carrément ».'),
+      h('p', { class: 'hint' }, 'Les propositions avec le moins de « Pas ce soir » passent devant ; à égalité, celles avec le plus de « Carrément ». Personne ne vote pour sa propre proposition.'),
       h('ol', { class: 'ranking' }, r.ranking.map((row) =>
         h('li', { class: row.rank === 1 ? 'first' : '' },
           h('span', { class: 'rank', 'aria-label': `Rang ${row.rank}` }, row.rank),
           h('div', {},
             h('div', { class: 'list-item-title' }, row.label),
+            h('div', { class: 'small muted' }, by(row.optionId)),
             h('div', { class: 'tally' },
               h('span', {}, '😍 ', h('b', {}, row.yes), ' Carrément'),
               h('span', {}, '👍 ', h('b', {}, row.ok), ' Ça me va'),
@@ -940,7 +1008,7 @@ function viewPoll(container, pollId) {
     parts.push(notice('info',
       h('p', {}, h('strong', {}, `${plural(r.countedCount, 'bulletin')} compté${r.countedCount > 1 ? 's' : ''} sur ${data.memberCount}`),
         r.countedNames.length ? ` (${r.countedNames.join(', ')})` : ''),
-      h('p', {}, r.automatic ? 'Clôturé automatiquement : tout le monde avait répondu.' : `Clôturé par ${r.closedBy}. Seuls les bulletins complets sont comptés.`)));
+      h('p', {}, r.automatic ? 'Clôturé automatiquement : tout le monde avait voté.' : `Clôturé par ${r.closedBy}. Seuls les bulletins complets sont comptés.`)));
     bodyZone.replaceChildren(...parts);
   }
 

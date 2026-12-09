@@ -210,26 +210,29 @@ try {
   log('Nouvelle invitation de remplacement : Tom est associé sur son nouveau téléphone');
 
   /* ---------- 6. Réserve d'idées ---------- */
+  async function addIdea(page, title, category, link) {
+    await page.getByLabel('Titre').fill(title);
+    await page.locator('form button.chip').filter({ hasText: new RegExp(`^${category}$`) }).click();
+    if (link) await page.getByLabel('Lien').fill(link);
+    await page.getByRole('button', { name: 'Garder cette idée' }).click();
+    await page.locator('.list-item-title', { hasText: title }).waitFor();
+  }
   await lea.goto(`${BASE}/#/reserve`);
-  await lea.getByLabel('Titre').fill('Film D');
-  await lea.getByRole('button', { name: 'Film', exact: true }).click();
-  await lea.getByLabel('Lien').fill('example.org/film-d');
-  await lea.getByRole('button', { name: 'Garder cette idée' }).click();
-  await lea.locator('.list-item-title', { hasText: 'Film D' }).waitFor();
-  log('Léa ajoute « Film D » à la réserve');
+  await addIdea(lea, 'Film D', 'Film', 'example.org/film-d');
+  await addIdea(lea, 'Parc', 'Sortie');
+  await addIdea(lea, 'Bowling', 'Activité');
+  log('Léa ajoute trois idées à la réserve (Film, Sortie, Activité)');
 
-  /* ---------- 7. Création d'un vote ---------- */
+  /* ---------- 7. Création d'un vote par thèmes ---------- */
   await alex.goto(`${BASE}/#/nouveau`);
-  await alex.getByLabel('La question').fill('On regarde quoi ce soir ?');
-  const optionInputs = alex.getByLabel('Option', { exact: true });
-  await optionInputs.nth(0).fill('Film A');
-  await optionInputs.nth(1).fill('Film B');
-  await alex.getByRole('button', { name: '＋ Ajouter une option' }).click();
-  await optionInputs.nth(2).fill('Film C');
-  await alex.getByRole('button', { name: 'Ouvrir le vote' }).click();
-  await alex.getByRole('heading', { name: 'On regarde quoi ce soir ?' }).waitFor();
+  await alex.getByRole('button', { name: 'Lancer le vote' }).click();
+  await alex.getByText('Choisis au moins un thème').waitFor();
+  await alex.getByRole('button', { name: 'Sortie', exact: true }).click();
+  await alex.getByRole('button', { name: 'Activité', exact: true }).click();
+  await alex.getByRole('button', { name: 'Lancer le vote' }).click();
+  await alex.getByRole('heading', { name: 'On choisit : Sortie, Activité' }).waitFor();
   const pollId = alex.url().split('/').pop();
-  log('Alex lance un vote avec trois propositions');
+  log('Alex lance un vote sur les thèmes Sortie + Activité');
 
   // Un lien de vote seul ne donne aucun accès.
   await intruder.goto(`${BASE}/#/vote/${pollId}`);
@@ -239,136 +242,160 @@ try {
   log('Le lien du vote ne donne aucun accès à un appareil non associé');
 
   await gwen.goto(BASE);
-  await gwen.getByRole('heading', { name: 'On regarde quoi ce soir ?' }).waitFor();
-  await gwen.getByText('0 sur 4 ont répondu').waitFor();
-  log('Le vote en cours apparaît sur l\'accueil de Gwen');
+  await gwen.getByRole('heading', { name: 'On choisit : Sortie, Activité' }).waitFor();
+  await gwen.getByText('0 sur 4 prêts').waitFor();
+  log('Le vote apparaît sur l\'accueil de Gwen (phase des propositions)');
 
-  /* ---------- 8. Réponses et confidentialité ---------- */
-  await answer(alex, 'Film A', 'Carrément');
-  await answer(alex, 'Film B', 'Ça me va');
-  await answer(alex, 'Film C', 'Pas ce soir');
+  /* ---------- 8. Propositions : une par personne, secrètes ---------- */
+  // Seules les idées des thèmes choisis sont proposées.
+  await alex.locator('.picker-item', { hasText: 'Bowling' }).waitFor();
+  await alex.locator('.picker-item', { hasText: 'Parc' }).waitFor();
+  assert.equal(await alex.locator('.picker-item', { hasText: 'Film D' }).count(), 0);
+  // Un seul choix possible.
+  await alex.locator('.picker-item', { hasText: 'Parc' }).click();
+  await alex.locator('.picker-item', { hasText: 'Bowling' }).click();
+  assert.equal(await alex.locator('.picker-item[aria-checked="true"]').count(), 1);
+  await alex.getByRole('button', { name: 'Je suis prêt' }).click();
+  await alex.getByText('✓ Tu es prêt !').waitFor();
+  log('Alex voit seulement les idées Sortie/Activité, en choisit une (Bowling) et se déclare prêt');
+
+  const filmIdea = sql("SELECT id FROM ideas WHERE title = 'Film D'");
+  assert.equal((await call(gwen, `polls/${pollId}/proposal`, { ideaId: filmIdea })).status, 422);
+  assert.equal((await call(gwen, `polls/${pollId}/close`, {})).status, 409);
+  log('Une idée hors des thèmes est refusée ; impossible de clôturer pendant les propositions');
+
+  // Gwen écrit une idée, puis change d'avis.
+  await gwen.goto(`${BASE}/#/vote/${pollId}`);
+  await gwen.getByLabel('Ou autre chose').fill('Piscine');
+  await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
+  await gwen.getByText('Ta proposition : Piscine').waitFor();
+  await gwen.getByRole('button', { name: 'Changer ma proposition' }).click();
+  assert.equal(await gwen.getByLabel('Ou autre chose').inputValue(), 'Piscine', 'proposition précédente reprise');
+  await gwen.locator('.picker-item', { hasText: 'Parc' }).click();
+  assert.equal(await gwen.getByLabel('Ou autre chose').inputValue(), '', 'choisir une idée efface le texte libre');
+  await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
+  await gwen.getByText('Ta proposition : Parc').waitFor();
+  log('Gwen propose « Piscine », change d\'avis et choisit « Parc » dans la réserve');
+
+  const secret = await call(gwen, `polls/${pollId}`);
+  assert.deepEqual(secret.data.options, []);
+  assert.ok(!JSON.stringify(secret.data).includes('Bowling'), 'la proposition d\'Alex reste secrète');
+  assert.deepEqual(secret.data.members.filter((m) => m.ready).map((m) => m.name).sort(), ['Alex', 'Gwen']);
+  await gwen.getByText('Qui est prêt ? 2/4').waitFor();
+  log('Avant que tout le monde soit prêt, personne ne voit les propositions des autres');
+
+  // Léa propose la même chose que Gwen (écrit autrement) : une seule option, deux autrices.
+  assert.equal((await call(lea, `polls/${pollId}/proposal`, { label: '  parc ' })).status, 200);
+  assert.equal((await call(lea, `polls/${pollId}/start`, {})).status, 403);
+  assert.equal((await call(lea, `polls/${pollId}/answers`, { optionId: filmIdea, value: 2 })).status, 409);
+  log('Léa propose « parc » ; elle ne peut ni ouvrir le vote plus tôt ni voter avant l\'ouverture');
+
+  // Tom, dernier prêt, déclenche l'ouverture du vote.
+  await tom.goto(`${BASE}/#/vote/${pollId}`);
+  await tom.getByLabel('Ou autre chose').fill('Escalade');
+  await tom.getByRole('button', { name: 'Je suis prêt' }).click();
+  await tom.getByText('Encore 2 propositions à évaluer').waitFor();
+  assert.equal(sql(`SELECT string_agg(label || ':' || cardinality(proposed_by), ',' ORDER BY label) FROM poll_options WHERE poll_id = '${pollId}'`),
+    'Bowling:1,Escalade:1,Parc:2');
+  log('Tom est le dernier prêt : le vote s\'ouvre avec 3 propositions (« Parc » fusionné, deux autrices)');
+
+  // L'écran déjà ouvert d'Alex passe tout seul au vote.
+  await alex.getByText('Encore 2 propositions à évaluer').waitFor({ timeout: 12000 });
+  const mine = alex.locator('article.option-mine');
+  assert.equal(await mine.getAttribute('aria-label'), 'Bowling');
+  assert.equal(await mine.getByRole('button').count(), 0, 'pas de bouton sur sa propre proposition');
+  const bowling = sql(`SELECT id FROM poll_options WHERE poll_id = '${pollId}' AND label = 'Bowling'`);
+  const own = await call(alex, `polls/${pollId}/answers`, { optionId: bowling, value: 2 });
+  assert.deepEqual([own.status, own.data.error], [403, 'own_option']);
+  log('L\'écran d\'Alex passe au vote tout seul ; il ne peut pas voter pour sa proposition (interface et API)');
+
+  const voting = (await call(gwen, `polls/${pollId}`)).data;
+  assert.ok(voting.options.every((o) => o.proposedBy === null), 'auteurs cachés pendant le vote');
+  assert.deepEqual(voting.options.filter((o) => o.mine).map((o) => o.label), ['Parc']);
+  log('Pendant le vote, les auteurs des propositions restent cachés');
+
+  /* ---------- 9. Vote, confidentialité, clôture automatique, égalité ---------- */
+  await answer(alex, 'Parc', 'Carrément');
+  await answer(alex, 'Escalade', 'Ça me va');
   await alex.getByText('C\'est tout bon').waitFor();
 
   // Tentative de voter au nom de Gwen : le profil est ignoré, seule la session compte.
-  const optionA = sql(`SELECT id FROM poll_options WHERE poll_id = '${pollId}' AND label = 'Film A'`);
+  const escalade = sql(`SELECT id FROM poll_options WHERE poll_id = '${pollId}' AND label = 'Escalade'`);
   const gwenId = sql("SELECT id FROM profiles WHERE name = 'Gwen'");
-  await call(alex, `polls/${pollId}/answers`, { optionId: optionA, value: 2, profileId: gwenId });
+  await call(alex, `polls/${pollId}/answers`, { optionId: escalade, value: 1, profileId: gwenId });
   assert.equal(sql(`SELECT count(*) FROM answers WHERE profile_id = '${gwenId}'`), '0');
-  log('Alex répond à tout ; impossible de voter au nom d\'un autre membre');
-
-  const seen = await call(gwen, `polls/${pollId}`);
-  assert.equal(seen.status, 200);
-  assert.ok(seen.data.options.every((o) => o.myAnswer === null), 'Gwen ne voit que ses propres réponses');
-  assert.equal(seen.data.result, undefined);
-  const alexStatus = seen.data.members.find((m) => m.name === 'Alex');
-  assert.deepEqual([alexStatus.complete, alexStatus.answered], [true, 3]);
-  const serialized = JSON.stringify(seen.data);
+  const seen = (await call(gwen, `polls/${pollId}`)).data;
   for (const forbidden of ['"value"', '"yes"', '"no"', '"ok"', 'ranking']) {
-    assert.ok(!serialized.includes(forbidden), `aucune donnée de vote d'autrui (${forbidden})`);
+    assert.ok(!JSON.stringify(seen).includes(forbidden), `aucune donnée de vote d'autrui (${forbidden})`);
   }
-  await gwen.goto(`${BASE}/#/vote/${pollId}`);
-  await gwen.getByText('Qui a répondu ? 1/4').waitFor();
-  assert.equal(await gwen.locator('.answer[aria-pressed="true"]').count(), 0);
-  log('Avant la clôture, Gwen voit qu\'Alex a terminé, sans voir ses choix (interface et API)');
+  await gwen.reload();
+  await gwen.getByText('Qui a voté ? 1/4').waitFor();
+  log('Alex a voté ; impossible de voter au nom d\'un autre ; Gwen ne voit pas ses choix');
 
-  // Seuls l'auteur et l'administrateur peuvent clôturer.
-  assert.equal((await call(lea, `polls/${pollId}/close`, {})).status, 403);
-  log('Léa (ni autrice ni admin) ne peut pas clôturer le vote');
-
-  /* ---------- 9. Ajout d'une idée pendant le vote ---------- */
-  await alex.goto(`${BASE}/#/vote/${pollId}`);
-  await alex.getByText('C\'est tout bon').waitFor();
+  await answer(gwen, 'Bowling', 'Carrément');
+  await answer(gwen, 'Escalade', 'Pas ce soir');
   await lea.goto(`${BASE}/#/vote/${pollId}`);
-  await lea.getByLabel('Nouvelle proposition').fill('brouillon en cours');
-  await lea.getByRole('button', { name: '💡 Piocher dans la réserve' }).click();
-  await lea.locator('.picker-item', { hasText: 'Film D' }).click();
-  await lea.locator('article.option[aria-label="Film D"]').waitFor();
-  assert.equal(await lea.getByLabel('Nouvelle proposition').inputValue(), 'brouillon en cours', 'saisie préservée');
-  await lea.getByLabel('Nouvelle proposition').fill('');
-  log('Léa pioche « Film D » dans la réserve pendant le vote (sa saisie en cours est préservée)');
-
-  // Alex avait terminé : il ne retrouve que la nouvelle proposition.
-  await alex.getByText('il te reste juste celle-ci').waitFor({ timeout: 12000 });
-  const visibleCards = alex.locator('main > div > article.option');
-  assert.equal(await visibleCards.count(), 1);
-  assert.equal(await visibleCards.first().getAttribute('aria-label'), 'Film D');
-  await alex.getByText('Mes autres réponses (3)').waitFor();
-  await answer(alex, 'Film D', 'Ça me va');
-  log('Alex, qui avait fini, ne voit que « Film D » à évaluer (synchronisation automatique)');
-
-  /* ---------- 10. Les autres votent ; clôture automatique ; égalité ---------- */
-  // Film A et Film B : 0 « Pas ce soir » et 3 « Carrément » chacun → égalité en tête.
-  await answer(gwen, 'Film A', 'Carrément');
-  await answer(gwen, 'Film B', 'Carrément');
-  await answer(gwen, 'Film C', 'Pas ce soir');
-  await answer(gwen, 'Film D', 'Ça me va');
-
-  await answer(lea, 'Film A', 'Ça me va');
-  await answer(lea, 'Film B', 'Carrément');
-  await answer(lea, 'Film C', 'Ça me va');
-  await answer(lea, 'Film D', 'Pas ce soir');
-  // Léa change d'avis avant la clôture.
-  await answer(lea, 'Film C', 'Pas ce soir');
-  await answer(lea, 'Film C', 'Ça me va');
-
-  await tom.goto(`${BASE}/#/vote/${pollId}`);
-  await answer(tom, 'Film A', 'Carrément');
-  await answer(tom, 'Film B', 'Carrément');
-  await answer(tom, 'Film C', 'Carrément');
+  await answer(lea, 'Bowling', 'Ça me va');
+  await answer(lea, 'Escalade', 'Pas ce soir');
+  await answer(lea, 'Escalade', 'Carrément'); // Léa change d'avis
+  await answer(tom, 'Bowling', 'Carrément');
   assert.equal(sql(`SELECT closed_at IS NULL FROM polls WHERE id = '${pollId}'`), 't', 'pas encore clos');
-  await tom.locator('article.option[aria-label="Film D"]').getByRole('button', { name: 'Pas ce soir' }).click();
+  await tom.locator('article.option[aria-label="Parc"]').getByRole('button', { name: 'Carrément' }).click();
   await tom.getByText('Égalité !').waitFor();
   assert.equal(sql(`SELECT closed_by IS NULL AND cardinality(counted_profiles) = 4 FROM polls WHERE id = '${pollId}'`), 't');
-  log('Le 4e bulletin complet clôt automatiquement le vote (4 bulletins comptés)');
+  log('Le dernier vote clôt automatiquement (4 bulletins comptés)');
 
-  const result = (await call(tom, `polls/${pollId}`)).data.result;
-  // [libellé, rang, « Pas ce soir », « Carrément »]
-  assert.deepEqual(result.ranking.map((r) => [r.label, r.rank, r.no, r.yes]), [
-    ['Film A', 1, 0, 3], ['Film B', 1, 0, 3], ['Film C', 3, 2, 1], ['Film D', 4, 2, 0],
+  const result = (await call(tom, `polls/${pollId}`)).data;
+  // [libellé, rang, « Pas ce soir », « Carrément », « Ça me va »]
+  assert.deepEqual(result.result.ranking.map((r) => [r.label, r.rank, r.no, r.yes, r.ok]).sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0])), [
+    ['Bowling', 1, 0, 2, 1], ['Parc', 1, 0, 2, 0], ['Escalade', 3, 1, 1, 1],
   ]);
-  assert.equal(result.tiedOptionIds.length, 2);
-  assert.equal(result.winnerId, null);
-  log('Classement correct : moins de « Pas ce soir », puis plus de « Carrément » ; égalité A/B');
+  assert.equal(result.result.winnerId, null);
+  assert.deepEqual(result.options.find((o) => o.label === 'Parc').proposedBy.sort(), ['Gwen', 'Léa']);
+  log('Classement correct, égalité Bowling/Parc ; les auteurs sont révélés après la clôture');
 
   // Deux membres lancent le tirage en même temps : un seul résultat enregistré.
   const [d1, d2] = await Promise.all([call(lea, `polls/${pollId}/draw`, {}), call(gwen, `polls/${pollId}/draw`, {})]);
   assert.equal(d1.data.result.winnerId, d2.data.result.winnerId);
   const winnerLabel = d1.data.options.find((o) => o.id === d1.data.result.winnerId).label;
-  assert.ok(['Film A', 'Film B'].includes(winnerLabel));
-  const again = await call(alex, `polls/${pollId}/draw`, {});
-  assert.equal(again.data.result.winnerId, d1.data.result.winnerId);
+  assert.ok(['Bowling', 'Parc'].includes(winnerLabel));
+  assert.equal((await call(alex, `polls/${pollId}/draw`, {})).data.result.winnerId, d1.data.result.winnerId);
   log(`Tirage au sort enregistré côté serveur : « ${winnerLabel} », identique même si relancé`);
 
   for (const page of [gwen, alex, lea, tom]) {
     await page.goto(`${BASE}/#/vote/${pollId}`);
     await page.reload();
-    const shown = (await page.locator('.winner-label').textContent()).trim();
-    assert.equal(shown, winnerLabel, `${page.name} voit le même résultat`);
+    assert.equal((await page.locator('.winner-label').textContent()).trim(), winnerLabel, `${page.name} voit le même résultat`);
   }
   log('Les quatre téléphones affichent le même résultat');
 
-  assert.equal((await call(lea, `polls/${pollId}/answers`, { optionId: optionA, value: 0 })).status, 409);
+  assert.equal((await call(lea, `polls/${pollId}/answers`, { optionId: escalade, value: 0 })).status, 409);
   log('Après la clôture, les réponses ne peuvent plus changer');
 
-  /* ---------- 11. Clôture anticipée : seuls les bulletins complets comptent ---------- */
+  /* ---------- 10. Ouverture anticipée puis clôture anticipée ---------- */
   await gwen.goto(`${BASE}/#/nouveau`);
-  await gwen.getByRole('button', { name: 'On joue à quoi ?' }).click();
-  const gOptions = gwen.getByLabel('Option', { exact: true });
-  await gOptions.nth(0).fill('Jeu 1');
-  await gOptions.nth(1).fill('Jeu 2');
-  await gwen.getByRole('button', { name: 'Ouvrir le vote' }).click();
+  await gwen.getByRole('button', { name: 'Jeu de société', exact: true }).click();
+  await gwen.getByLabel('La question (facultatif)').fill('On joue à quoi ?');
+  await gwen.getByRole('button', { name: 'Lancer le vote' }).click();
   await gwen.getByRole('heading', { name: 'On joue à quoi ?' }).waitFor();
   const poll2 = gwen.url().split('/').pop();
-  assert.equal(await gwen.getByRole('button', { name: 'Clôturer le vote maintenant' }).isDisabled(), true);
+  await gwen.getByText('Aucune idée de la réserve dans ce thème').waitFor();
+  assert.equal(await gwen.getByRole('button', { name: 'Ouvrir le vote sans attendre' }).isDisabled(), true);
+  await gwen.getByLabel('Ou autre chose').fill('Jeu 1');
+  await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
+  await gwen.getByText('Ta proposition : Jeu 1').waitFor();
+  await call(alex, `polls/${poll2}/proposal`, { label: 'Jeu 2' });
+  await gwen.getByRole('button', { name: 'Ouvrir le vote sans attendre' }).and(gwen.locator(':not([disabled])')).waitFor({ timeout: 12000 });
+  gwen.once('dialog', (d) => d.accept());
+  await gwen.getByRole('button', { name: 'Ouvrir le vote sans attendre' }).click();
+  await gwen.getByText('Encore 1 proposition à évaluer').waitFor();
+  log('Gwen ouvre le vote sans attendre Léa et Tom (2 personnes prêtes)');
 
-  await answer(gwen, 'Jeu 1', 'Ça me va');
   await answer(gwen, 'Jeu 2', 'Carrément');
   await tom.goto(`${BASE}/#/vote/${poll2}`);
   await answer(tom, 'Jeu 1', 'Carrément'); // Tom ne répond qu'à moitié
   await alex.goto(`${BASE}/#/vote/${poll2}`);
   await answer(alex, 'Jeu 1', 'Pas ce soir');
-  await answer(alex, 'Jeu 2', 'Ça me va');
-
   await gwen.reload();
   gwen.once('dialog', (d) => d.accept());
   await gwen.getByRole('button', { name: 'Clôturer le vote maintenant' }).click();
@@ -377,12 +404,40 @@ try {
   assert.deepEqual(early.countedNames.sort(), ['Alex', 'Gwen']);
   assert.equal(early.ranking[0].label, 'Jeu 2');
   assert.equal(early.ranking.find((r) => r.label === 'Jeu 1').yes, 0, 'le bulletin incomplet de Tom est ignoré');
-  log('Clôture anticipée par l\'administratrice : 2 bulletins complets comptés sur 4, Tom ignoré');
+  log('Clôture anticipée : 2 bulletins complets comptés sur 4, Tom ignoré');
 
+  /* ---------- 11. Annulation, historique et suppression par glissement ---------- */
+  const poll3 = (await call(alex, 'polls', { themes: ['Repas'] })).data.id;
+  assert.equal((await call(lea, `polls/${poll3}/cancel`, {})).status, 403);
+  assert.equal((await call(alex, `polls/${poll3}/cancel`, {})).status, 200);
+  assert.equal((await call(alex, 'home')).data.current, null);
+  log('Alex annule son vote encore en phase de propositions (Léa ne le peut pas)');
+
+  assert.equal((await call(alex, `polls/${poll2}/delete`, {})).status, 403);
   await lea.goto(`${BASE}/#/historique`);
   await lea.getByText('On joue à quoi ?').waitFor();
-  await lea.getByText('On regarde quoi ce soir ?').waitFor();
-  log('Les deux votes figurent dans l\'historique');
+  await lea.getByText('On choisit : Sortie, Activité').waitFor();
+  assert.equal(await lea.locator('.swipe-delete').count(), 0, 'Léa ne peut rien supprimer');
+
+  await gwen.goto(`${BASE}/#/historique`);
+  const row = gwen.locator('li.swipe-item', { hasText: 'On joue à quoi ?' });
+  const box = await row.boundingBox();
+  // Vrai glissement au doigt (événements tactiles), comme sur un téléphone.
+  const cdp = await gwen.context().newCDPSession(gwen);
+  const y = box.y + box.height / 2;
+  const touch = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  await touch('touchStart', box.x + box.width - 20);
+  for (let i = 1; i <= 8; i++) await touch('touchMove', box.x + box.width - 20 - i * 25);
+  await touch('touchEnd');
+  await row.getByRole('button', { name: /Supprimer/ }).waitFor({ state: 'visible' });
+  assert.ok(gwen.url().endsWith('#/historique'), 'le glissement n\'ouvre pas le vote');
+  gwen.once('dialog', (d) => d.accept());
+  await row.getByRole('button', { name: /Supprimer/ }).click();
+  await gwen.getByText('Vote supprimé de l\'historique').waitFor();
+  assert.equal(sql(`SELECT count(*) FROM polls WHERE id = '${poll2}'`), '0');
+  await gwen.getByText('On choisit : Sortie, Activité').waitFor();
+  assert.equal(await gwen.getByText('On joue à quoi ?').count(), 0);
+  log('Gwen glisse « On joue à quoi ? » vers la gauche et le supprime de l\'historique (Alex et Léa ne le peuvent pas)');
 
   /* ---------- 12. Transfert vers l'app installée ---------- */
   const transfer = await call(tom, 'transfer/create', {});
@@ -420,12 +475,13 @@ try {
   assert.equal(sql('SELECT count(*) FROM families'), '2');
   log('Une seconde famille (1 adulte, 1 enfant) est créée sur la même installation');
 
-  const firstIdea = sql("SELECT id FROM ideas WHERE title = 'Film D'");
+  const firstIdea = sql("SELECT id FROM ideas WHERE title = 'Parc'");
   const leaId = sql("SELECT id FROM profiles WHERE name = 'Léa'");
   assert.equal((await call(other, `polls/${pollId}`)).status, 404);
-  assert.equal((await call(other, `polls/${pollId}/answers`, { optionId: optionA, value: 2 })).status, 404);
-  assert.equal((await call(other, `polls/${pollId}/options`, { label: 'Intrus' })).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/answers`, { optionId: escalade, value: 2 })).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/proposal`, { label: 'Intrus' })).status, 404);
   assert.equal((await call(other, `polls/${pollId}/draw`, {})).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/delete`, {})).status, 404);
   assert.equal((await call(other, `ideas/${firstIdea}/delete`, {})).status, 404);
   assert.equal((await call(other, 'admin/invitations', { profileId: leaId })).status, 404);
   assert.equal((await call(other, 'admin/devices/revoke', { profileId: leaId })).status, 404);
@@ -433,28 +489,29 @@ try {
   assert.deepEqual([otherHome.current, otherHome.history], [null, []]);
   assert.deepEqual((await call(other, 'ideas')).data.ideas, []);
   assert.deepEqual((await call(other, 'history')).data.polls, []);
-  assert.deepEqual((await call(other, 'admin/devices')).data.profiles.map((p) => p.name), ['Sam', 'Gwen']);
-  const stolenIdea = await call(other, 'polls', { question: 'Q ?', options: [{ ideaId: firstIdea }, { label: 'B' }] });
-  assert.equal(stolenIdea.status, 404);
-  log('La seconde famille ne voit ni ne modifie rien de la première (votes, idées, membres, appareils)');
+  const otherProfiles = (await call(other, 'admin/devices')).data.profiles;
+  assert.deepEqual(otherProfiles.map((p) => p.name), ['Sam', 'Gwen']);
 
   // Chaque famille a son propre vote en cours, et sa clôture automatique à 2 membres.
-  const otherPoll = await call(other, 'polls', { question: 'On sort ?', options: [{ label: 'Parc' }, { label: 'Musée' }] });
+  const otherPoll = await call(other, 'polls', { themes: ['Sortie'] });
   assert.equal(otherPoll.status, 201);
-  for (const option of otherPoll.data.options) {
-    await call(other, `polls/${otherPoll.data.id}/answers`, { optionId: option.id, value: 2 });
-  }
+  assert.equal((await call(other, `polls/${otherPoll.data.id}/proposal`, { ideaId: firstIdea })).status, 404);
+  log('La seconde famille ne voit ni ne modifie rien de la première (votes, idées, membres, appareils)');
+
+  await call(other, `polls/${otherPoll.data.id}/proposal`, { label: 'Musée' });
   const otherKid = await newPhone('Famille Autre – enfant');
   await otherKid.goto(BASE);
-  const kidInvite = await call(other, 'admin/invitations', { profileId: otherHome && (await call(other, 'admin/devices')).data.profiles[1].id });
+  const kidInvite = await call(other, 'admin/invitations', { profileId: otherProfiles[1].id });
   await call(otherKid, 'invitations/accept', { token: kidInvite.data.url.split('/').pop() });
-  let last;
-  for (const option of otherPoll.data.options) {
-    last = await call(otherKid, `polls/${otherPoll.data.id}/answers`, { optionId: option.id, value: option.label === 'Parc' ? 2 : 0 });
-  }
+  const started = await call(otherKid, `polls/${otherPoll.data.id}/proposal`, { label: 'Zoo' });
+  assert.equal(started.data.phase, 'vote');
+  const zoo = started.data.options.find((o) => o.label === 'Zoo');
+  const museum = started.data.options.find((o) => o.label === 'Musée');
+  assert.equal((await call(other, `polls/${otherPoll.data.id}/answers`, { optionId: zoo.id, value: 2 })).status, 200);
+  const last = await call(otherKid, `polls/${otherPoll.data.id}/answers`, { optionId: museum.id, value: 1 });
   assert.equal(last.data.closed, true);
   assert.equal(last.data.result.countedCount, 2);
-  assert.equal((await call(lea, 'home')).data.history.some((p) => p.question === 'On sort ?'), false);
+  assert.equal((await call(lea, 'home')).data.history.some((p) => p.question === 'On choisit : Sortie'), false);
   assert.equal((await call(otherKid, `polls/${pollId}`)).status, 404);
   log('Vote de la seconde famille clos automatiquement à 2 membres, invisible pour la première');
 

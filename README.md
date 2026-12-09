@@ -2,7 +2,7 @@
 
 Webapp privée pour les familles : choisir ensemble un film, un jeu de société, une sortie…
 Une même installation accueille plusieurs familles ; chacune ne voit que ses propres données.
-Chaque membre donne son avis sur chaque proposition : **😍 Carrément**, **👍 Ça me va** ou **🌙 Pas ce soir**.
+Chacun fait **une** proposition, puis donne son avis sur celles des autres : **😍 Carrément**, **👍 Ça me va** ou **🌙 Pas ce soir**.
 
 - **Technique** : PHP 8.1+ (sans framework), HTML, JavaScript (sans framework), PostgreSQL 13+.
 - **Aucune dépendance PHP ou JS à installer** pour faire tourner l'application. La seule bibliothèque tierce, le générateur de QR code (MIT), est incluse dans `public/vendor/`.
@@ -12,13 +12,14 @@ Chaque membre donne son avis sur chaque proposition : **😍 Carrément**, **�
 
 | | |
 |---|---|
-| **Accueil** | Vote en cours, qui a répondu (sans voir ses choix), bouton « Lancer un vote », derniers résultats |
-| **Nouveau vote** | Une question et au moins deux propositions, saisies ou piochées dans la réserve |
-| **Vote** | Trois gros boutons par proposition. Les réponses restent modifiables jusqu'à la clôture. Tout le monde peut ajouter une idée pendant le vote ; ceux qui avaient fini ne retrouvent que la nouveauté |
-| **Résultat** | Clôture automatique quand tous les membres de la famille ont tout évalué. L'auteur du vote ou l'admin peut clôturer plus tôt (au moins un bulletin complet) : seuls les bulletins complets sont comptés, et leur nombre est affiché |
+| **Accueil** | Vote en cours (qui est prêt, qui a voté, sans voir les choix), bouton « Lancer un vote », derniers résultats |
+| **Nouveau vote** | Un ou plusieurs thèmes (ex. Sortie + Activité), question facultative |
+| **Propositions** | Chacun choisit **une** idée de la réserve dans ces thèmes, ou écrit la sienne, puis appuie sur « Je suis prêt » (modifiable tant que le vote n'est pas ouvert). Les propositions restent secrètes. Deux propositions identiques n'en font qu'une. L'auteur ou l'admin peut ouvrir le vote sans attendre (dès 2 personnes prêtes) ou annuler |
+| **Vote** | S'ouvre tout seul quand tout le monde est prêt. Trois gros boutons sur chaque proposition des autres ; **impossible de voter pour la sienne** (vérifié par le serveur). Les auteurs sont révélés au résultat |
+| **Résultat** | Clôture automatique quand tous les membres ont évalué les propositions des autres. L'auteur du vote ou l'admin peut clôturer plus tôt (au moins un bulletin complet) : seuls les bulletins complets sont comptés, et leur nombre est affiché |
 | **Classement** | Le moins de « Pas ce soir », puis le plus de « Carrément ». En cas d'égalité en tête, un tirage au sort est fait **par le serveur**, enregistré une fois pour toutes |
 | **Réserve** | Idées partagées : titre, catégorie, lien facultatif |
-| **Historique** | Tous les votes terminés |
+| **Historique** | Tous les votes terminés. L'auteur d'un vote ou l'admin le supprime en le **glissant vers la gauche** |
 | **Réglages** | Installation sur l'écran d'accueil, code de transfert vers l'app installée. Pour l'admin : appareils, QR codes, révocation, code de récupération |
 
 Un seul vote peut être ouvert à la fois.
