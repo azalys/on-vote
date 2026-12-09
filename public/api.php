@@ -42,6 +42,7 @@ $routes = [
     ['POST', '#^/polls/' . UUID . '/start$#',     'api_poll_start'],
     ['POST', '#^/polls/' . UUID . '/cancel$#',    'api_poll_cancel'],
     ['POST', '#^/polls/' . UUID . '/delete$#',    'api_poll_delete'],
+    ['POST', '#^/polls/' . UUID . '/remind$#',    'api_poll_remind'],
     ['POST', '#^/polls/' . UUID . '/answers$#',   'api_poll_answer'],
     ['POST', '#^/polls/' . UUID . '/close$#',     'api_poll_close'],
     ['POST', '#^/polls/' . UUID . '/draw$#',      'api_poll_draw'],

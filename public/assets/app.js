@@ -306,7 +306,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 /* Accueil                                                            */
 /* ------------------------------------------------------------------ */
 
-function memberStatusList(members, { phase = 'vote', counted = [] } = {}) {
+function memberStatusList(members, { phase = 'vote', counted = [], onRemind = null } = {}) {
   return h('ul', { class: 'members' }, members.map((m) => {
     let status;
     let done;
@@ -322,11 +322,19 @@ function memberStatusList(members, { phase = 'vote', counted = [] } = {}) {
       else if (m.answered > 0) status = 'en cours';
       else status = 'pas encore';
     }
+    const remind = onRemind && m.remindable
+      ? h('button', {
+          type: 'button', class: 'remind-btn', title: `Relancer ${m.name}`, 'aria-label': `Relancer ${m.name} par une notification`,
+          onclick: (event) => onRemind(m, event.currentTarget),
+        }, '🔔')
+      : '';
     return h('li', { class: 'member' + (done ? ' done' : '') },
       avatar(m.name, m.id),
       h('div', { class: 'member-text' },
         h('div', { class: 'member-name' }, m.name, m.isMe ? ' (moi)' : ''),
-        h('div', { class: 'member-status' }, status)));
+        h('div', { class: 'member-status' }, status),
+        m.remindable && m.remindedAt ? h('div', { class: 'member-reminded' }, `🔔 relancé ${timeAgo(m.remindedAt)}`) : ''),
+      remind);
   }));
 }
 
@@ -880,9 +888,22 @@ function viewPoll(container, pollId) {
     membersZone.replaceChildren(h('section', { class: 'card' },
       h('h2', {}, titles[data.phase]),
       hints[data.phase] ? h('p', { class: 'hint' }, hints[data.phase]) : '',
-      memberStatusList(data.members, { phase: data.phase, counted: data.result?.countedNames || [] })));
+      memberStatusList(data.members, { phase: data.phase, counted: data.result?.countedNames || [], onRemind: remind }),
+      data.members.some((m) => m.remindable) ? h('p', { class: 'hint' }, 'Quelqu\'un met du temps ? Touche 🔔 pour lui envoyer une notification.') : ''));
 
     renderActions();
+  }
+
+  async function remind(member, button) {
+    await busy(button, async () => {
+      try {
+        const next = await api(`polls/${pollId}/remind`, { profileId: member.id });
+        toast(`🔔 ${next.reminded} a été relancé`);
+        apply(next);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
   }
 
   function renderProposing() {

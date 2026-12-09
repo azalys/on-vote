@@ -395,3 +395,16 @@ a.list-link { text-decoration: none; color: inherit; display: block; }
 
 /* Filtres des suggestions : un peu d'air avant la liste */
 .idea-filters .chips { margin-bottom: 10px; }
+
+/* 🔔 Relancer un membre : petite pastille dans le coin de la carte */
+.member { position: relative; }
+.member-text { min-width: 0; flex: 1; }
+.member-reminded { font-size: 0.75rem; color: var(--muted); }
+.remind-btn {
+  position: absolute; top: -8px; right: -6px; width: 34px; height: 34px; padding: 0;
+  border-radius: 50%; border: 2px solid var(--border); background: var(--surface);
+  font-size: 1rem; line-height: 1; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.member:has(.remind-btn) .member-name { padding-right: 18px; }
+.remind-btn:active { transform: scale(0.92); }
+.remind-btn:disabled { opacity: 0.5; }

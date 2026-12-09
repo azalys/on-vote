@@ -16,6 +16,7 @@ declare(strict_types=1);
  */
 
 const ANSWER_LABELS = [2 => 'Carrément', 1 => 'Ça me va', 0 => 'Pas ce soir'];
+const REMIND_COOLDOWN_MINUTES = 10;
 
 function load_poll(string $id, array $me, bool $lock = false): array
 {
@@ -88,14 +89,19 @@ function poll_view(string $pollId, array $me): array
 
     $myAnswers = array_column(q('SELECT option_id, value FROM answers WHERE poll_id = ? AND profile_id = ?', [$poll['id'], $me['profile_id']])->fetchAll(), 'value', 'option_id');
 
+    $reminded = array_column(q('SELECT profile_id, sent_at FROM poll_reminders WHERE poll_id = ?', [$poll['id']])->fetchAll(), 'sent_at', 'profile_id');
     $members = array_map(fn($m) => [
-        'id'       => $m['id'],
-        'name'     => $m['name'],
-        'isMe'     => $m['id'] === $me['profile_id'],
-        'ready'    => $m['ready'],
-        'answered' => $m['answered'],
-        'required' => $m['required'],
-        'complete' => $m['complete'],
+        'id'         => $m['id'],
+        'name'       => $m['name'],
+        'isMe'       => $m['id'] === $me['profile_id'],
+        'ready'      => $m['ready'],
+        'answered'   => $m['answered'],
+        'required'   => $m['required'],
+        'complete'   => $m['complete'],
+        // 🔔 possible pour quelqu'un d'autre qui n'a pas encore proposé (ou voté).
+        'remindable' => $m['id'] !== $me['profile_id']
+            && (($phase === 'propose' && !$m['ready']) || ($phase === 'vote' && !$m['complete'])),
+        'remindedAt' => $reminded[$m['id']] ?? null,
     ], $state['members']);
     $readyCount = count(array_filter($members, fn($m) => $m['ready']));
     $completeCount = count(array_filter($members, fn($m) => $m['complete']));
@@ -504,6 +510,73 @@ function api_poll_close(string $id): never
         close_poll($poll, $me['profile_id']);
     });
     json_response(poll_view($id, $me));
+}
+
+/**
+ * POST /polls/{id}/remind — { profileId } : envoie une notification 🔔 à un membre
+ * qui n'a pas encore fait sa proposition (ou voté). Une relance par membre et
+ * par vote toutes les REMIND_COOLDOWN_MINUTES minutes, quel que soit l'expéditeur.
+ */
+function api_poll_remind(string $id): never
+{
+    $me = require_member();
+    $profileId = request_body()['profileId'] ?? null;
+    if (!is_uuid($profileId)) {
+        fail(422, 'profile', 'Membre invalide.');
+    }
+    $target = null;
+    $subs = [];
+    $poll = transaction(function () use ($id, $me, $profileId, &$target, &$subs) {
+        $poll = load_poll($id, $me, true);
+        $target = q('SELECT id, name FROM profiles WHERE id = ? AND family_id = ?', [$profileId, $me['family_id']])->fetch();
+        if (!$target) {
+            fail(404, 'profile', 'Membre introuvable.');
+        }
+        if ($target['id'] === $me['profile_id']) {
+            fail(422, 'self', 'Tu ne peux pas te relancer toi-même.');
+        }
+        $member = array_values(array_filter(poll_state($poll)['members'], fn($m) => $m['id'] === $target['id']))[0];
+        $phase = poll_phase($poll);
+        $waiting = ($phase === 'propose' && !$member['ready']) || ($phase === 'vote' && !$member['complete']);
+        if (!$waiting) {
+            fail(409, 'not_waiting', $phase === 'closed' ? 'Ce vote est terminé.' : "{$target['name']} a déjà répondu.");
+        }
+        $recent = q(
+            "SELECT 1 FROM poll_reminders WHERE poll_id = ? AND profile_id = ? AND sent_at > now() - make_interval(mins => ?)",
+            [$id, $target['id'], REMIND_COOLDOWN_MINUTES]
+        )->fetchColumn();
+        if ($recent) {
+            fail(429, 'too_soon', "{$target['name']} a déjà été relancé il y a moins de " . REMIND_COOLDOWN_MINUTES . ' minutes.');
+        }
+        $subs = q(
+            'SELECT s.id, s.endpoint, s.p256dh, s.auth
+               FROM push_subscriptions s JOIN devices d ON d.id = s.device_id
+              WHERE d.profile_id = ? AND d.revoked_at IS NULL',
+            [$target['id']]
+        )->fetchAll();
+        if (!$subs) {
+            fail(409, 'no_notifications', "{$target['name']} n'a pas activé les notifications. Dis-le-lui de vive voix !");
+        }
+        q(
+            'INSERT INTO poll_reminders (poll_id, profile_id, sent_by) VALUES (?, ?, ?)
+             ON CONFLICT (poll_id, profile_id) DO UPDATE SET sent_at = now(), sent_by = EXCLUDED.sent_by',
+            [$id, $target['id'], $me['profile_id']]
+        );
+        return $poll;
+    });
+
+    $waitingFor = $poll['voting_started_at'] === null ? 'ta proposition' : 'ton vote';
+    $sent = push_to_subscriptions($subs, [
+        'title' => "🔔 {$me['name']} t'attend !",
+        'body'  => "On attend {$waitingFor} pour « {$poll['question']} ». Ne traîne pas trop !",
+        'url'   => '#/vote/' . $poll['id'],
+        'tag'   => 'remind-' . $poll['id'],
+    ]);
+    if (!$sent) {
+        q('DELETE FROM poll_reminders WHERE poll_id = ? AND profile_id = ?', [$id, $target['id']]); // on pourra réessayer
+        fail(502, 'push_failed', "La notification n'a pas pu être envoyée à {$target['name']}.");
+    }
+    json_response(poll_view($id, $me) + ['reminded' => $target['name']]);
 }
 
 /** POST /polls/{id}/delete — retire un vote terminé de l'historique (auteur ou admin). */

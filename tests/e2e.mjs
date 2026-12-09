@@ -153,6 +153,10 @@ async function shot(page, name) {
   if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/${name}.png`, fullPage: true });
 }
 
+function gwenId0() {
+  return sql("SELECT id FROM profiles WHERE name = 'Gwen' ORDER BY position LIMIT 1");
+}
+
 async function waitFor(check, timeout = 8000) {
   const end = Date.now() + timeout;
   while (!check()) {
@@ -400,6 +404,26 @@ try {
   assert.deepEqual(secret.data.members.filter((m) => m.ready).map((m) => m.name).sort(), ['Alex', 'Gwen']);
   await gwen.getByText('Qui est prêt ? 2/4').waitFor();
   log('Avant que tout le monde soit prêt, personne ne voit les propositions des autres');
+
+  // 🔔 Relancer quelqu'un qui tarde.
+  pushInbox.length = 0;
+  assert.equal(await gwen.locator('.remind-btn').count(), 2, 'cloche pour Léa et Tom seulement');
+  await gwen.getByRole('button', { name: 'Relancer Léa par une notification' }).click();
+  await gwen.getByText('🔔 Léa a été relancé').waitFor();
+  await waitFor(() => pushInbox.length === 1);
+  assert.equal(pushInbox[0].name, 'Léa');
+  assert.equal(pushInbox[0].message.title, '🔔 Gwen t\'attend !');
+  assert.equal(pushInbox[0].message.body, 'On attend ta proposition pour « On choisit : Sortie, Activité ». Ne traîne pas trop !');
+  await gwen.getByText('relancé à l\'instant').waitFor();
+  const leaProfile = sql("SELECT id FROM profiles WHERE name = 'Léa'");
+  const tomProfile = sql("SELECT id FROM profiles WHERE name = 'Tom'");
+  const alexProfile = sql("SELECT id FROM profiles WHERE name = 'Alex'");
+  assert.equal((await call(alex, `polls/${pollId}/remind`, { profileId: leaProfile })).status, 429, 'une relance toutes les 10 minutes');
+  assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: tomProfile })).data.error, 'no_notifications');
+  assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: alexProfile })).data.error, 'not_waiting');
+  assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: gwenId0() })).status, 422);
+  assert.equal(pushInbox.length, 1);
+  log('🔔 Gwen relance Léa (notification reçue) ; pas deux fois en 10 min, ni Tom (sans notifications), ni Alex (prêt), ni elle-même');
 
   // Léa propose la même chose que Gwen (écrit autrement) : une seule option, deux autrices.
   assert.equal((await call(lea, `polls/${pollId}/proposal`, { label: '  parc ' })).status, 200);
