@@ -350,8 +350,24 @@ try {
   await alex.locator('.picker-item', { hasText: 'Bowling' }).waitFor();
   await alex.locator('.picker-item', { hasText: 'Parc' }).waitFor();
   assert.equal(await alex.locator('.picker-item', { hasText: 'Film D' }).count(), 0);
-  // Un seul choix possible.
+  // Le champ libre est en haut, avant les suggestions.
+  const order = await alex.evaluate(() => {
+    const free = document.getElementById('free-proposal');
+    const first = document.querySelector('.picker-item');
+    return free.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING;
+  });
+  assert.ok(order, 'le champ « J\'ai une idée » est au-dessus des suggestions');
+  // Filtre par type, avec « Tout ».
+  await alex.getByRole('button', { name: 'Sortie (1)' }).click();
+  await alex.locator('.picker-item', { hasText: 'Bowling' }).waitFor({ state: 'detached' });
+  assert.equal(await alex.locator('.picker-item').count(), 1);
   await alex.locator('.picker-item', { hasText: 'Parc' }).click();
+  await alex.getByRole('button', { name: 'Activité (1)' }).click();
+  await alex.getByText('Ta proposition : Parc').waitFor(); // le choix reste malgré le filtre
+  await alex.getByRole('button', { name: 'Tout (2)' }).click();
+  assert.equal(await alex.locator('.picker-item').count(), 2);
+  log('Suggestions filtrables par type (Tout / Sortie / Activité), champ « J\'ai une idée » en haut');
+  // Un seul choix possible.
   await alex.locator('.picker-item', { hasText: 'Bowling' }).click();
   assert.equal(await alex.locator('.picker-item[aria-checked="true"]').count(), 1);
   await shot(alex, '1-proposition');
@@ -366,13 +382,13 @@ try {
 
   // Gwen écrit une idée, puis change d'avis.
   await gwen.goto(`${BASE}/#/vote/${pollId}`);
-  await gwen.getByLabel('Ou autre chose').fill('Piscine');
+  await gwen.getByLabel('J\'ai une idée').fill('Piscine');
   await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
   await gwen.getByText('Ta proposition : Piscine').waitFor();
   await gwen.getByRole('button', { name: 'Changer ma proposition' }).click();
-  assert.equal(await gwen.getByLabel('Ou autre chose').inputValue(), 'Piscine', 'proposition précédente reprise');
+  assert.equal(await gwen.getByLabel('J\'ai une idée').inputValue(), 'Piscine', 'proposition précédente reprise');
   await gwen.locator('.picker-item', { hasText: 'Parc' }).click();
-  assert.equal(await gwen.getByLabel('Ou autre chose').inputValue(), '', 'choisir une idée efface le texte libre');
+  assert.equal(await gwen.getByLabel('J\'ai une idée').inputValue(), '', 'choisir une idée efface le texte libre');
   await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
   await gwen.getByText('Ta proposition : Parc').waitFor();
   await shot(gwen, '1b-pret');
@@ -393,7 +409,7 @@ try {
 
   // Tom, dernier prêt, déclenche l'ouverture du vote.
   await tom.goto(`${BASE}/#/vote/${pollId}`);
-  await tom.getByLabel('Ou autre chose').fill('Escalade');
+  await tom.getByLabel('J\'ai une idée').fill('Escalade');
   await tom.getByRole('button', { name: 'Je suis prêt' }).click();
   await tom.getByText('Encore 2 propositions à évaluer').waitFor();
   assert.equal(sql(`SELECT string_agg(label || ':' || cardinality(proposed_by), ',' ORDER BY label) FROM poll_options WHERE poll_id = '${pollId}'`),
@@ -484,7 +500,7 @@ try {
   const poll2 = gwen.url().split('/').pop();
   await gwen.getByText('Aucune idée de la réserve dans ce thème').waitFor();
   assert.equal(await gwen.getByRole('button', { name: 'Ouvrir le vote sans attendre' }).isDisabled(), true);
-  await gwen.getByLabel('Ou autre chose').fill('Jeu 1');
+  await gwen.getByLabel('J\'ai une idée').fill('Jeu 1');
   await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
   await gwen.getByText('Ta proposition : Jeu 1').waitFor();
   await call(alex, `polls/${poll2}/proposal`, { label: 'Jeu 2' });

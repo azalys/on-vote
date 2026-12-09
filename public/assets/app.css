@@ -389,3 +389,6 @@ a.list-link { text-decoration: none; color: inherit; display: block; }
 @media (prefers-reduced-motion: no-preference) {
   .answer, .btn, .chip { transition: background-color 0.15s, border-color 0.15s; }
 }
+
+/* Bouton « Je suis prêt » qui reste visible en bas pendant qu'on parcourt les suggestions */
+.card .sticky-actions { background: var(--surface); padding-bottom: 4px; margin: 0 -4px; padding-left: 4px; padding-right: 4px; }

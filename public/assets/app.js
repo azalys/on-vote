@@ -696,22 +696,25 @@ function viewPoll(container, pollId) {
   const proposeErrors = h('div');
   const ideasZone = h('div', {}, h('p', { class: 'muted' }, 'Chargement des idées…'));
   const freeInput = h('input', { type: 'text', id: 'free-proposal', maxlength: '80', placeholder: 'Écris ton idée', autocomplete: 'off' });
+  const filterZone = h('div');
+  const choiceZone = h('div');
+  let ideaFilter = 'Tout';
   const readyButton = h('button', { type: 'submit', class: 'btn btn-block' }, '✋ Je suis prêt');
   const proposeForm = h('form', { class: 'card', novalidate: true },
     h('h2', {}, 'Ta proposition'),
-    h('p', { class: 'hint' }, 'Choisis une seule idée. Les autres ne la verront qu\'une fois tout le monde prêt.'),
+    h('p', { class: 'hint' }, 'Une seule idée. Les autres ne la verront qu\'une fois tout le monde prêt.'),
     proposeErrors,
-    ideasZone,
     h('div', { class: 'form-group' },
-      h('label', { class: 'field', for: 'free-proposal' }, 'Ou autre chose'), freeInput),
-    readyButton);
+      h('label', { class: 'field', for: 'free-proposal' }, 'J\'ai une idée :'), freeInput),
+    h('h3', {}, 'Ou pioche dans les suggestions'),
+    filterZone,
+    ideasZone,
+    h('div', { class: 'sticky-actions' }, choiceZone, readyButton));
   const proposeZone = h('div', { hidden: true }, proposeForm);
 
   freeInput.addEventListener('input', () => {
-    if (freeInput.value.trim() && choice) {
-      choice = null;
-      drawIdeas();
-    }
+    if (freeInput.value.trim() && choice) choice = null;
+    drawIdeas();
   });
 
   proposeForm.addEventListener('submit', (event) => {
@@ -745,10 +748,31 @@ function viewPoll(container, pollId) {
 
   function drawIdeas() {
     if (!ideas || !data) return;
-    const available = ideas.filter((i) => data.themes.includes(i.category));
-    if (!available.length) {
+    const label = freeInput.value.trim();
+    choiceZone.replaceChildren(choice?.title || label
+      ? h('p', { class: 'small center' }, 'Ta proposition : ', h('strong', {}, choice?.title || label))
+      : '');
+    const inThemes = ideas.filter((i) => data.themes.includes(i.category));
+    if (!inThemes.length) {
+      filterZone.replaceChildren();
       ideasZone.replaceChildren(h('p', { class: 'muted' },
-        `Aucune idée de la réserve dans ${data.themes.length > 1 ? 'ces thèmes' : 'ce thème'}. Écris la tienne ci-dessous.`));
+        `Aucune idée de la réserve dans ${data.themes.length > 1 ? 'ces thèmes' : 'ce thème'}. Écris la tienne au-dessus.`));
+      return;
+    }
+    // Filtre par type, utile seulement s'il y a plusieurs thèmes.
+    if (!['Tout', ...data.themes].includes(ideaFilter)) ideaFilter = 'Tout';
+    filterZone.replaceChildren(data.themes.length > 1
+      ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtrer les suggestions' }, ['Tout', ...data.themes].map((t) => {
+          const count = t === 'Tout' ? inThemes.length : inThemes.filter((i) => i.category === t).length;
+          return h('button', {
+            type: 'button', class: 'chip', 'aria-pressed': String(t === ideaFilter),
+            onclick: () => { ideaFilter = t; drawIdeas(); },
+          }, `${t} (${count})`);
+        }))
+      : '');
+    const available = inThemes.filter((i) => ideaFilter === 'Tout' || i.category === ideaFilter);
+    if (!available.length) {
+      ideasZone.replaceChildren(h('p', { class: 'muted' }, `Aucune idée « ${ideaFilter} » dans la réserve.`));
       return;
     }
     ideasZone.replaceChildren(h('div', { role: 'radiogroup', 'aria-label': 'Idées de la réserve' }, available.map((idea) =>
@@ -871,7 +895,7 @@ function viewPoll(container, pollId) {
       try {
         const previous = data.mySubmission;
         const next = await api(`polls/${pollId}/proposal/withdraw`, {});
-        choice = previous.ideaId ? { id: previous.ideaId } : null;
+        choice = previous.ideaId ? { id: previous.ideaId, title: previous.label } : null;
         freeInput.value = previous.ideaId ? '' : previous.label;
         apply(next);
         drawIdeas();
