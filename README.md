@@ -217,7 +217,7 @@ Le script envoie la version enregistrée (dernier commit) au serveur par SSH, ga
 - **La première fois**, il demande l'adresse SSH (ex. `moncompte@ssh-moncompte.alwaysdata.net`) et le dossier du site (`onvote` par défaut), puis les retient dans `deploy.env` (non versionné, voir `deploy.env.example`).
 - Le serveur doit déjà contenir `onvote/.env` (voir Option B ci-dessus) ; sinon le script s'arrête sans rien changer.
 - Des modifications non commitées ne sont pas envoyées : le script le signale et demande confirmation.
-- Pour ne pas retaper le mot de passe SSH à chaque fois : `ssh-copy-id moncompte@ssh-moncompte.alwaysdata.net` (une seule fois).
+- Pour ne pas retaper le mot de passe SSH à chaque fois : soit `ssh-copy-id moncompte@ssh-moncompte.alwaysdata.net` une fois (recommandé), soit `DEPLOY_MOT_DE_PASSE='…'` dans `deploy.env` (le fichier est alors limité à ton utilisateur, `chmod 600`).
 
 ## Structure
 

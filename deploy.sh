@@ -61,5 +61,19 @@ echo "✓ Version $VERSION en ligne."
 '
 printf -v REMOTE_CMD 'bash -c %q deploy %q %q %q' "$REMOTE_SCRIPT" "$DEPLOY_PATH" "$DEPLOY_PHP" "$VERSION"
 
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new)
+if [ -n "${DEPLOY_MOT_DE_PASSE:-}" ]; then
+  # Mot de passe fourni dans deploy.env : SSH le lit via un petit programme
+  # « askpass » qui le prend dans une variable d'environnement (jamais écrit
+  # dans un fichier temporaire ni visible dans la liste des processus).
+  chmod 600 deploy.env
+  ASKPASS=$(mktemp)
+  trap 'rm -f "$ASKPASS"' EXIT
+  printf '#!/bin/sh\nprintf "%%s\\n" "$DEPLOY_MOT_DE_PASSE"\n' > "$ASKPASS"
+  chmod 700 "$ASKPASS"
+  export DEPLOY_MOT_DE_PASSE SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-:0}"
+  SSH_OPTS+=(-o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1)
+fi
+
 echo "→ Envoi de la version $VERSION vers $DEPLOY_HOST:$DEPLOY_PATH"
-git archive --format=tar HEAD | ssh "$DEPLOY_HOST" "$REMOTE_CMD"
+git archive --format=tar HEAD | ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "$REMOTE_CMD"
