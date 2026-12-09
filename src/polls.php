@@ -340,10 +340,7 @@ function api_poll_create(): never
         return q('INSERT INTO polls (family_id, question, created_by, themes) VALUES (?, ?, ?, ?::text[]) RETURNING id',
             [$me['family_id'], $question, $me['profile_id'], $themesSql])->fetchColumn();
     });
-    if (function_exists('notify_poll_opened')) {
-        notify_poll_opened($pollId, $me);
-    }
-    json_response(poll_view($pollId, $me), 201);
+    json_response(poll_view($pollId, $me), 201, fn() => notify_poll_opened($pollId, $me));
 }
 
 /** GET /polls/{id} */

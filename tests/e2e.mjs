@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+import http from 'node:http';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
@@ -87,6 +89,76 @@ async function answer(page, option, label) {
     },
     { option, label }
   );
+}
+
+/* ---------- Faux service de notifications (Web Push) ---------- */
+// Reçoit les notifications envoyées par le serveur, vérifie la signature VAPID
+// et déchiffre le message comme le ferait un navigateur (RFC 8291 / 8292).
+const pushInbox = [];
+const pushKeys = new Map(); // nom → { ecdh, auth }
+const pushServer = http.createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const name = decodeURIComponent(req.url.split('/').pop());
+    try {
+      const [, token, key] = req.headers.authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+      const [head, claims, signature] = token.split('.');
+      const raw = Buffer.from(key, 'base64url');
+      const publicKey = crypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: raw.subarray(1, 33).toString('base64url'), y: raw.subarray(33).toString('base64url') } });
+      const valid = crypto.verify('sha256', Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'));
+      const jwt = JSON.parse(Buffer.from(claims, 'base64url'));
+      const { ecdh, auth } = pushKeys.get(name);
+      const body = Buffer.concat(chunks);
+      const salt = body.subarray(0, 16);
+      const idLength = body[20];
+      const senderKey = body.subarray(21, 21 + idLength);
+      const data = body.subarray(21 + idLength);
+      const ikm = Buffer.from(crypto.hkdfSync('sha256', ecdh.computeSecret(senderKey), auth,
+        Buffer.concat([Buffer.from('WebPush: info\0'), ecdh.getPublicKey(), senderKey]), 32));
+      const cek = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+      const nonce = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+      const decipher = crypto.createDecipheriv('aes-128-gcm', cek, nonce);
+      decipher.setAuthTag(data.subarray(-16));
+      const plain = Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]);
+      assert.equal(plain.at(-1), 2, 'délimiteur du dernier bloc');
+      pushInbox.push({
+        name, valid, jwt,
+        encoding: req.headers['content-encoding'],
+        message: JSON.parse(plain.subarray(0, -1).toString('utf8')),
+      });
+      res.writeHead(201).end();
+    } catch (error) {
+      pushInbox.push({ name, error: error.message });
+      res.writeHead(400).end();
+    }
+  });
+});
+await new Promise((resolve) => pushServer.listen(8102, '127.0.0.1', resolve));
+
+/** Abonne un téléphone au faux service, comme le ferait pushManager.subscribe(). */
+async function subscribePush(page, name) {
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const auth = crypto.randomBytes(16);
+  pushKeys.set(name, { ecdh, auth });
+  return call(page, 'push/subscribe', {
+    endpoint: `http://127.0.0.1:8102/push/${encodeURIComponent(name)}`,
+    keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: auth.toString('base64url') },
+  });
+}
+
+/** Capture d'écran facultative (variable SHOTS_DIR) pour vérifier l'interface à l'œil. */
+async function shot(page, name) {
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/${name}.png`, fullPage: true });
+}
+
+async function waitFor(check, timeout = 8000) {
+  const end = Date.now() + timeout;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('délai dépassé');
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 try {
@@ -223,6 +295,19 @@ try {
   await addIdea(lea, 'Bowling', 'Activité');
   log('Léa ajoute trois idées à la réserve (Film, Sortie, Activité)');
 
+  /* ---------- 6b. Notifications ---------- */
+  for (const [page, name] of [[gwen, 'Gwen'], [alex, 'Alex'], [lea, 'Léa']]) {
+    assert.equal((await subscribePush(page, name)).status, 200);
+  }
+  assert.equal((await call(tom, 'push/subscribe', { endpoint: 'http://127.0.0.1:8102/push/x', keys: { p256dh: 'abc', auth: 'abc' } })).status, 422);
+  assert.equal((await call(intruder, 'push/subscribe', { endpoint: 'http://127.0.0.1:8102/push/x', keys: {} })).status, 401);
+  const essai = await call(lea, 'push/test', {});
+  assert.equal(essai.data.sent, 1);
+  await waitFor(() => pushInbox.length === 1);
+  assert.equal(pushInbox[0].name, 'Léa', 'l\'essai ne va qu\'à l\'appareil qui le demande');
+  pushInbox.length = 0;
+  log('Gwen, Alex et Léa activent les notifications ; abonnement invalide refusé ; notification d\'essai reçue par Léa seule');
+
   /* ---------- 7. Création d'un vote par thèmes ---------- */
   await alex.goto(`${BASE}/#/nouveau`);
   await alex.getByRole('button', { name: 'Lancer le vote' }).click();
@@ -233,6 +318,20 @@ try {
   await alex.getByRole('heading', { name: 'On choisit : Sortie, Activité' }).waitFor();
   const pollId = alex.url().split('/').pop();
   log('Alex lance un vote sur les thèmes Sortie + Activité');
+
+  await waitFor(() => pushInbox.length >= 2);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(pushInbox.map((n) => n.name).sort(), ['Gwen', 'Léa'], 'tout le monde sauf Alex');
+  for (const n of pushInbox) {
+    assert.equal(n.error, undefined, n.error);
+    assert.ok(n.valid, 'signature VAPID valide');
+    assert.equal(n.jwt.aud, 'http://127.0.0.1:8102');
+    assert.equal(n.encoding, 'aes128gcm');
+    assert.equal(n.message.title, '🗳️ Un vote est ouvert !');
+    assert.equal(n.message.body, 'Alex lance « On choisit : Sortie, Activité ». Ne perdez pas de temps pour donner votre avis !');
+    assert.equal(n.message.url, `#/vote/${pollId}`);
+  }
+  log('Notification « Un vote est ouvert ! » reçue par Gwen et Léa (chiffrée, signée), pas par Alex');
 
   // Un lien de vote seul ne donne aucun accès.
   await intruder.goto(`${BASE}/#/vote/${pollId}`);
@@ -255,6 +354,7 @@ try {
   await alex.locator('.picker-item', { hasText: 'Parc' }).click();
   await alex.locator('.picker-item', { hasText: 'Bowling' }).click();
   assert.equal(await alex.locator('.picker-item[aria-checked="true"]').count(), 1);
+  await shot(alex, '1-proposition');
   await alex.getByRole('button', { name: 'Je suis prêt' }).click();
   await alex.getByText('✓ Tu es prêt !').waitFor();
   log('Alex voit seulement les idées Sortie/Activité, en choisit une (Bowling) et se déclare prêt');
@@ -275,6 +375,7 @@ try {
   assert.equal(await gwen.getByLabel('Ou autre chose').inputValue(), '', 'choisir une idée efface le texte libre');
   await gwen.getByRole('button', { name: 'Je suis prêt' }).click();
   await gwen.getByText('Ta proposition : Parc').waitFor();
+  await shot(gwen, '1b-pret');
   log('Gwen propose « Piscine », change d\'avis et choisit « Parc » dans la réserve');
 
   const secret = await call(gwen, `polls/${pollId}`);
@@ -304,6 +405,7 @@ try {
   const mine = alex.locator('article.option-mine');
   assert.equal(await mine.getAttribute('aria-label'), 'Bowling');
   assert.equal(await mine.getByRole('button').count(), 0, 'pas de bouton sur sa propre proposition');
+  await shot(alex, '2-vote');
   const bowling = sql(`SELECT id FROM poll_options WHERE poll_id = '${pollId}' AND label = 'Bowling'`);
   const own = await call(alex, `polls/${pollId}/answers`, { optionId: bowling, value: 2 });
   assert.deepEqual([own.status, own.data.error], [403, 'own_option']);
@@ -367,6 +469,7 @@ try {
     await page.reload();
     assert.equal((await page.locator('.winner-label').textContent()).trim(), winnerLabel, `${page.name} voit le même résultat`);
   }
+  await shot(tom, '3-resultat');
   log('Les quatre téléphones affichent le même résultat');
 
   assert.equal((await call(lea, `polls/${pollId}/answers`, { optionId: escalade, value: 0 })).status, 409);
@@ -430,6 +533,7 @@ try {
   for (let i = 1; i <= 8; i++) await touch('touchMove', box.x + box.width - 20 - i * 25);
   await touch('touchEnd');
   await row.getByRole('button', { name: /Supprimer/ }).waitFor({ state: 'visible' });
+  await shot(gwen, '4-glisser');
   assert.ok(gwen.url().endsWith('#/historique'), 'le glissement n\'ouvre pas le vote');
   gwen.once('dialog', (d) => d.accept());
   await row.getByRole('button', { name: /Supprimer/ }).click();
@@ -493,8 +597,11 @@ try {
   assert.deepEqual(otherProfiles.map((p) => p.name), ['Sam', 'Gwen']);
 
   // Chaque famille a son propre vote en cours, et sa clôture automatique à 2 membres.
+  pushInbox.length = 0;
   const otherPoll = await call(other, 'polls', { themes: ['Sortie'] });
   assert.equal(otherPoll.status, 201);
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.deepEqual(pushInbox, [], 'aucune notification vers la première famille');
   assert.equal((await call(other, `polls/${otherPoll.data.id}/proposal`, { ideaId: firstIdea })).status, 404);
   log('La seconde famille ne voit ni ne modifie rien de la première (votes, idées, membres, appareils)');
 
@@ -542,5 +649,6 @@ try {
   }
   process.exitCode = 1;
 } finally {
+  pushServer.close();
   await browser.close();
 }

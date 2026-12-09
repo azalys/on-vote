@@ -1,7 +1,7 @@
 // Service worker minimal : rend l'app installable et accélère le démarrage.
 // L'API n'est jamais mise en cache (données privées et toujours à jour).
 
-const CACHE = 'onvote-v1';
+const CACHE = 'onvote-v2';
 const SHELL = ['./', 'manifest.json', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
@@ -33,4 +33,38 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(() => caches.match(event.request).then((hit) => hit || caches.match('./')))
   );
+});
+
+// Notifications : « Un vote est ouvert ! »
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  event.waitUntil(self.registration.showNotification(data.title || 'On vote ?', {
+    body: data.body || '',
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    tag: data.tag,
+    renotify: Boolean(data.tag),
+    data: { url: data.url || '#/' },
+  }));
+});
+
+// Un appui sur la notification ouvre (ou ramène au premier plan) l'app sur le bon vote.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || '#/', self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if (client.url.startsWith(self.registration.scope)) {
+        await client.focus();
+        return client.navigate ? client.navigate(target) : undefined;
+      }
+    }
+    return self.clients.openWindow(target);
+  })());
 });

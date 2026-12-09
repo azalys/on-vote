@@ -18,12 +18,31 @@ function fail(int $status, string $code, string $message): never
     throw new ApiError($status, $code, $message);
 }
 
-function json_response(mixed $data, int $status = 200): never
+function json_response(mixed $data, int $status = 200, ?callable $after = null): never
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($after) {
+        // Envoie la réponse tout de suite, puis fait le travail lent (notifications)
+        // sans faire attendre l'utilisateur quand le serveur le permet (PHP-FPM).
+        header('Content-Length: ' . strlen($json));
+        header('Connection: close');
+        echo $json;
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        } else {
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+            flush();
+        }
+        ignore_user_abort(true);
+        $after();
+        exit;
+    }
+    echo $json;
     exit;
 }
 

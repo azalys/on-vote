@@ -20,6 +20,7 @@ Chacun fait **une** proposition, puis donne son avis sur celles des autres : **�
 | **Classement** | Le moins de « Pas ce soir », puis le plus de « Carrément ». En cas d'égalité en tête, un tirage au sort est fait **par le serveur**, enregistré une fois pour toutes |
 | **Réserve** | Idées partagées : titre, catégorie, lien facultatif |
 | **Historique** | Tous les votes terminés. L'auteur d'un vote ou l'admin le supprime en le **glissant vers la gauche** |
+| **Notifications** | « 🗳️ Un vote est ouvert ! » envoyée aux autres membres dès qu'un vote est lancé (Web Push, sans service tiers à configurer : les clés sont générées automatiquement). À activer sur chaque téléphone (accueil ou Réglages). **iPhone : uniquement dans l'app ajoutée à l'écran d'accueil, iOS 16.4 ou plus récent** |
 | **Réglages** | Installation sur l'écran d'accueil, code de transfert vers l'app installée. Pour l'admin : appareils, QR codes, révocation, code de récupération |
 
 Un seul vote peut être ouvert à la fois.

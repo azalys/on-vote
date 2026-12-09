@@ -333,7 +333,7 @@ function memberStatusList(members, { phase = 'vote', counted = [] } = {}) {
 function viewHome(container) {
   const currentZone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
   const historyZone = h('div');
-  container.append(currentZone, historyZone);
+  container.append(currentZone, notificationPrompt(), historyZone);
   let last = '';
 
   async function refresh() {
@@ -1113,7 +1113,8 @@ function viewSettings(container) {
       ...installHelp(),
       h('h3', {}, 'Transférer vers l\'app installée'),
       h('p', { class: 'small muted' }, 'Sur iPhone, l\'app installée peut ne pas partager la connexion de Safari. Ce code permet de la reprendre sans nouvelle invitation.'),
-      transferSection()));
+      transferSection()),
+    notificationSection());
 
   if (!me.isAdmin) return null;
 
@@ -1576,6 +1577,155 @@ function viewTransfer(container) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Notifications                                                      */
+/* ------------------------------------------------------------------ */
+
+/** 'ok', 'ios-install' (iPhone : il faut l'app de l'écran d'accueil), 'insecure' ou 'unsupported'. */
+function pushSupport() {
+  if (!window.isSecureContext) return 'insecure';
+  if (platform() === 'ios' && !isStandalone()) return 'ios-install';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+  return 'ok';
+}
+
+function base64UrlToBytes(value) {
+  const base64 = (value + '='.repeat((4 - (value.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+async function pushSubscription() {
+  if (pushSupport() !== 'ok') return null;
+  const registration = await navigator.serviceWorker.ready;
+  return registration.pushManager.getSubscription();
+}
+
+/** À appeler depuis un clic (le navigateur exige un geste de l'utilisateur). */
+async function enablePush() {
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error('Notifications refusées. Tu peux les autoriser dans les réglages du téléphone, puis réessayer.');
+  }
+  const { publicKey } = await api('push/key');
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(publicKey) });
+  }
+  await api('push/subscribe', subscription.toJSON());
+  return subscription;
+}
+
+async function disablePush() {
+  const subscription = await pushSubscription();
+  if (!subscription) return;
+  await api('push/unsubscribe', { endpoint: subscription.endpoint }).catch(() => {});
+  await subscription.unsubscribe();
+}
+
+/** Au démarrage : si les notifications sont déjà actives, on (re)donne l'abonnement au serveur. */
+async function syncPush() {
+  try {
+    if (pushSupport() !== 'ok' || Notification.permission !== 'granted') return;
+    const subscription = await pushSubscription();
+    if (subscription) await api('push/subscribe', subscription.toJSON());
+  } catch {
+    /* sans gravité : on réessaiera au prochain démarrage */
+  }
+}
+
+/** Bloc « Notifications » des réglages. */
+function notificationSection() {
+  const zone = h('div', { class: 'stack' });
+  const section = h('section', { class: 'card' }, h('h2', {}, '🔔 Notifications'),
+    h('p', { class: 'small muted' }, 'Sois prévenu dès qu\'un vote est ouvert.'), zone);
+
+  async function draw() {
+    const support = pushSupport();
+    if (support === 'ios-install') {
+      zone.replaceChildren(notice('info', 'Sur iPhone, les notifications marchent seulement dans l\'app ajoutée à l\'écran d\'accueil (iOS 16.4 ou plus récent). Installe-la (voir plus bas), ouvre-la depuis son icône, puis reviens ici.'));
+      return;
+    }
+    if (support === 'insecure') {
+      zone.replaceChildren(notice('warn', 'Les notifications nécessitent une adresse en https://.'));
+      return;
+    }
+    if (support === 'unsupported') {
+      zone.replaceChildren(notice('warn', 'Ce navigateur ne gère pas les notifications.'));
+      return;
+    }
+    const subscription = await pushSubscription().catch(() => null);
+    if (subscription && Notification.permission === 'granted') {
+      const testButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Envoyer une notification d\'essai');
+      testButton.addEventListener('click', () => busy(testButton, async () => {
+        try {
+          await api('push/subscribe', subscription.toJSON());
+          const { sent } = await api('push/test', {});
+          toast(sent ? 'Notification envoyée' : 'L\'envoi a échoué. Désactive puis réactive les notifications.', !sent);
+        } catch (error) {
+          toast(error.message, true);
+        }
+      }));
+      const offButton = h('button', { type: 'button', class: 'btn btn-ghost btn-block' }, 'Désactiver sur cet appareil');
+      offButton.addEventListener('click', () => busy(offButton, async () => {
+        await disablePush();
+        toast('Notifications désactivées');
+        draw();
+      }));
+      zone.replaceChildren(notice('success', '✓ Activées sur cet appareil.'), testButton, offButton);
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      zone.replaceChildren(notice('warn', 'Les notifications sont bloquées pour ce site. Autorise-les dans les réglages du téléphone ou du navigateur, puis recharge la page.'));
+      return;
+    }
+    const onButton = h('button', { type: 'button', class: 'btn btn-block' }, '🔔 Activer les notifications');
+    onButton.addEventListener('click', () => busy(onButton, async () => {
+      try {
+        await enablePush();
+        toast('Notifications activées');
+      } catch (error) {
+        toast(error.message, true);
+      }
+      draw();
+    }));
+    zone.replaceChildren(onButton);
+  }
+  draw();
+  return section;
+}
+
+/** Petite invitation sur l'accueil tant que les notifications ne sont pas activées. */
+function notificationPrompt() {
+  const support = pushSupport();
+  if (localStorage.getItem('onvote-push-prompt') === 'non') return '';
+  if (support === 'ok' && Notification.permission !== 'default') return '';
+  if (support !== 'ok' && support !== 'ios-install') return '';
+  const card = h('section', { class: 'card stack' },
+    h('h2', {}, '🔔 Être prévenu des nouveaux votes'),
+    support === 'ios-install'
+      ? h('p', { class: 'small' }, 'Sur iPhone, ajoute d\'abord l\'app à l\'écran d\'accueil (Réglages ⚙️ → « Ajouter à l\'écran d\'accueil »), puis active les notifications depuis l\'app.')
+      : h('p', { class: 'small' }, 'Reçois une notification dès qu\'un vote est ouvert.'));
+  if (support === 'ok') {
+    const onButton = h('button', { type: 'button', class: 'btn btn-block' }, 'Activer les notifications');
+    onButton.addEventListener('click', () => busy(onButton, async () => {
+      try {
+        await enablePush();
+        toast('Notifications activées');
+        card.remove();
+      } catch (error) {
+        toast(error.message, true);
+      }
+    }));
+    card.append(onButton);
+  }
+  card.append(h('button', {
+    type: 'button', class: 'btn btn-ghost btn-block',
+    onclick: () => { localStorage.setItem('onvote-push-prompt', 'non'); card.remove(); },
+  }, 'Plus tard'));
+  return card;
+}
+
+/* ------------------------------------------------------------------ */
 /* Démarrage                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1590,6 +1740,7 @@ async function start() {
     return;
   }
   route();
+  if (state.session.status === 'member') syncPush();
 }
 
 start();

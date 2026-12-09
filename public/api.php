@@ -10,6 +10,7 @@ require dirname(__DIR__) . '/src/http.php';
 require dirname(__DIR__) . '/src/family.php';
 require dirname(__DIR__) . '/src/polls.php';
 require dirname(__DIR__) . '/src/ideas.php';
+require dirname(__DIR__) . '/src/push.php';
 
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
@@ -44,6 +45,10 @@ $routes = [
     ['POST', '#^/polls/' . UUID . '/answers$#',   'api_poll_answer'],
     ['POST', '#^/polls/' . UUID . '/close$#',     'api_poll_close'],
     ['POST', '#^/polls/' . UUID . '/draw$#',      'api_poll_draw'],
+    ['GET',  '#^/push/key$#',                     'api_push_key'],
+    ['POST', '#^/push/subscribe$#',               'api_push_subscribe'],
+    ['POST', '#^/push/unsubscribe$#',             'api_push_unsubscribe'],
+    ['POST', '#^/push/test$#',                    'api_push_test'],
     ['GET',  '#^/ideas$#',                        'api_ideas_list'],
     ['POST', '#^/ideas$#',                        'api_ideas_create'],
     ['POST', '#^/ideas/' . UUID . '/delete$#',    'api_ideas_delete'],
