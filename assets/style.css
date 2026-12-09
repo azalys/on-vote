@@ -1,0 +1,164 @@
+:root {
+  --bg: #f6f7fb;
+  --card: #ffffff;
+  --text: #1d2433;
+  --muted: #667085;
+  --border: #e2e5ee;
+  --primary: #3b5bdb;
+  --primary-dark: #2f4ac0;
+  --danger: #d6336c;
+  --success: #2b8a3e;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+a { color: var(--primary); }
+
+.site-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 24px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 1.25rem;
+  text-decoration: none;
+  color: var(--text);
+}
+
+.container {
+  max-width: 680px;
+  margin: 32px auto;
+  padding: 0 16px;
+}
+
+h1 { font-size: 1.6rem; margin: 0 0 16px; }
+h2 { font-size: 1.1rem; margin: 0 0 12px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+  margin-bottom: 16px;
+}
+
+label, legend { display: block; font-weight: 600; margin-bottom: 6px; }
+
+fieldset { border: 0; padding: 0; margin: 20px 0; }
+
+input[type="text"] {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+}
+
+input[type="text"]:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+
+.button {
+  display: inline-block;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--primary);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover { background: var(--primary-dark); }
+.button:disabled { opacity: 0.5; cursor: not-allowed; }
+.button-secondary { background: #e7ebfb; color: var(--primary); }
+.button-secondary:hover { background: #d7ddf8; }
+.button-danger { background: var(--danger); }
+.button-danger:hover { background: #b82a5c; }
+
+.icon-button {
+  border: 0;
+  background: none;
+  font-size: 1.4rem;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 8px;
+}
+
+.option-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+
+.poll-list { list-style: none; padding: 0; margin: 0; }
+.poll-list li { margin-bottom: 8px; }
+.poll-list a {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-decoration: none;
+  color: var(--text);
+}
+.poll-list a:hover { border-color: var(--primary); }
+.poll-question { font-weight: 600; }
+.poll-meta { color: var(--muted); white-space: nowrap; }
+
+.badge {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #f1f3f5;
+  font-size: 0.8rem;
+}
+
+.vote-form { display: grid; gap: 8px; }
+.vote-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-weight: 400;
+  cursor: pointer;
+  margin: 0;
+}
+.vote-option:has(input:checked) { border-color: var(--primary); background: #f0f3ff; }
+.vote-form .button { justify-self: start; margin-top: 8px; }
+
+.result { margin-bottom: 14px; }
+.result-label { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.bar-track { height: 12px; background: #eef0f5; border-radius: 99px; overflow: hidden; }
+.bar { height: 100%; background: #9aaaf0; border-radius: 99px; transition: width 0.4s ease; }
+.bar-winner { background: var(--primary); }
+
+.muted { color: var(--muted); }
+.total { margin: 16px 0 0; font-size: 0.9rem; }
+.empty { color: var(--muted); }
+
+.message { min-height: 1.5em; margin: 12px 0 0; color: var(--success); }
+.message-error { color: var(--danger); }
+
+.alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; }
+.alert p { margin: 4px 0; }
+.alert-error { background: #fff0f3; color: #a61e4d; }
+.alert-info { background: #edf2ff; }
+.alert-info .copy-field { margin-top: 6px; }
+
+.copy-row { display: flex; gap: 8px; }
+.copy-field { background: #f8f9fc; }

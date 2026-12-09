@@ -1,0 +1,6 @@
+# Sondages enregistrés (données locales)
+data/polls/*.json
+
+.DS_Store
+.idea/
+.vscode/
