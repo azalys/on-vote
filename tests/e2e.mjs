@@ -234,6 +234,7 @@ try {
   // Un lien de vote seul ne donne aucun accès.
   await intruder.goto(`${BASE}/#/vote/${pollId}`);
   await intruder.getByText('associé à aucune famille').waitFor();
+  assert.ok(!/\bnull\b|undefined|\[object /.test(await intruder.locator('main').innerText()), 'texte parasite sur l\'accueil');
   assert.equal((await call(intruder, `polls/${pollId}`)).status, 401);
   log('Le lien du vote ne donne aucun accès à un appareil non associé');
 
