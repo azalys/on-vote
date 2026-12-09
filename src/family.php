@@ -52,9 +52,8 @@ function api_session(): never
         ]);
     }
     json_response([
-        'status'            => $device ? 'revoked' : 'anonymous',
-        'setupCodeRequired' => env('FAMILY_SETUP_CODE') !== '',
-        'limits'            => family_limits(),
+        'status' => $device ? 'revoked' : 'anonymous',
+        'limits' => family_limits(),
     ]);
 }
 
@@ -65,15 +64,11 @@ function family_limits(): array
 
 /**
  * POST /setup — création d'un nouvel espace familial par un adulte.
- * Corps : { familyName, members: [{ name, kind: "adult"|"child" }], adminIndex, setupCode? }
+ * Corps : { familyName, members: [{ name, kind: "adult"|"child" }], adminIndex }
  * adminIndex désigne, dans members, l'adulte qui crée l'espace.
  */
 function api_setup(): never
 {
-    $setupCode = env('FAMILY_SETUP_CODE');
-    if ($setupCode !== '' && !hash_equals($setupCode, (string) (request_body()['setupCode'] ?? ''))) {
-        fail(403, 'bad_setup_code', 'Code de création incorrect.');
-    }
     $device = current_device();
     if ($device && $device['revoked_at'] === null) {
         fail(409, 'already_associated', 'Ce navigateur est déjà associé au profil de ' . $device['name'] . ' dans une famille.');

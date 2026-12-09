@@ -178,7 +178,6 @@ Crée un fichier `.env` à côté de `compose.yaml` :
 ```
 DOMAIN=onvote.mondomaine.fr
 POSTGRES_PASSWORD=un-long-mot-de-passe-aléatoire
-FAMILY_SETUP_CODE=un-code-que-toi-seul-connais
 ```
 
 ```bash
@@ -196,13 +195,13 @@ Caddy obtient le certificat HTTPS tout seul. Les migrations s'appliquent à chaq
 Il faut PHP 8.1+ avec `pdo_pgsql`, une base PostgreSQL 13+ et le HTTPS.
 
 1. Envoie le projet et fais pointer la **racine web sur `public/`**. Les dossiers `src/`, `migrations/` et `bin/` ne doivent pas être accessibles depuis le web.
-2. Définis les variables d'environnement, ou crée un `.env` à la racine du projet (hors de `public/`) : `APP_ENV=production`, `APP_URL=https://…`, `DATABASE_URL=postgres://…` (ajoute `?sslmode=require` si l'hébergeur l'exige), `FAMILY_SETUP_CODE=…`.
+2. Définis les variables d'environnement, ou crée un `.env` à la racine du projet (hors de `public/`) : `APP_ENV=production`, `APP_URL=https://…`, `DATABASE_URL=postgres://…` (ajoute `?sslmode=require` si l'hébergeur l'exige).
 3. Lance `php bin/migrate.php` une fois, puis après chaque mise à jour.
 
 ### Points importants en production
 
 - `APP_URL` doit être l'adresse **https** publique : c'est elle qui est encodée dans les QR codes.
-- Sans `FAMILY_SETUP_CODE`, **n'importe qui** connaissant l'adresse peut créer l'espace de sa famille. Si tu veux réserver le site à des familles choisies, définis ce code et donne-le-leur : il sera demandé à chaque création.
+- **N'importe qui** connaissant l'adresse peut créer l'espace de sa famille ; chaque famille ne voit que ses propres données.
 
 ## Déployer une mise à jour (`./deploy.sh`)
 

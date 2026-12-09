@@ -1263,9 +1263,6 @@ function viewSetup(container) {
   const limits = state.session.limits;
   const errors = h('div');
   const familyName = h('input', { type: 'text', id: 'family-name', maxlength: '60', placeholder: 'La famille Martin', autocomplete: 'off' });
-  const setupCode = state.session.setupCodeRequired
-    ? h('input', { type: 'text', id: 'setup-code', autocomplete: 'off', required: true })
-    : null;
 
   // Les champs déjà remplis sont conservés quand on change les nombres.
   const adults = [];
@@ -1329,9 +1326,6 @@ function viewSetup(container) {
       h('div', { class: 'stack' }, adultStepper, childStepper),
       h('p', { class: 'hint' }, `Entre ${limits.minMembers} et ${limits.maxMembers} personnes. Tu pourras ajouter quelqu'un plus tard.`)),
     h('section', { class: 'card' }, h('h2', {}, 'Les prénoms'), namesZone),
-    setupCode ? h('section', { class: 'card' },
-      h('label', { class: 'field', for: 'setup-code' }, 'Code de création'), setupCode,
-      h('p', { class: 'hint' }, 'Demandé par la personne qui gère ce site (FAMILY_SETUP_CODE).')) : null,
     h('section', { class: 'card' }, associationNote()),
     submit,
     h('a', { class: 'btn btn-ghost btn-block', href: '#/' }, 'Annuler'));
@@ -1351,7 +1345,7 @@ function viewSetup(container) {
     busy(submit, async () => {
       try {
         const data = await api('setup', {
-          familyName: familyName.value, members, adminIndex, setupCode: setupCode?.value,
+          familyName: familyName.value, members, adminIndex,
         });
         await loadSession();
         showRecoveryCode(container, data.recoveryCode, 'Espace créé !');
