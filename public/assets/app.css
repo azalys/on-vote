@@ -166,6 +166,16 @@ input:focus, select:focus { border-color: var(--primary); outline: none; }
 .chip[aria-pressed="true"] { border-color: var(--primary); background: var(--primary-soft); font-weight: 700; }
 .chip[aria-pressed="true"]::before { content: "✓ "; }
 
+/* Compteur adultes / enfants */
+.stepper { display: grid; grid-template-columns: 1fr 52px 48px 52px; align-items: center; gap: 8px; }
+.stepper-label { font-weight: 700; }
+.stepper-value { text-align: center; font-size: 1.4rem; font-weight: 800; }
+.stepper-btn {
+  width: 52px; height: 52px; border-radius: 14px; border: 2px solid var(--primary);
+  background: #fff; color: var(--primary-dark); font-size: 1.6rem; font-weight: 800; cursor: pointer;
+}
+.stepper-btn:disabled { border-color: var(--border); color: var(--muted); cursor: not-allowed; }
+
 /* Avatars et statuts des membres */
 .avatar {
   flex: none;
@@ -177,6 +187,10 @@ input:focus, select:focus { border-color: var(--primary); outline: none; }
 .avatar-2 { background: #1d6f8a; }
 .avatar-3 { background: #7c3aad; }
 .avatar-4 { background: #2f6f3e; }
+.avatar-5 { background: #a3236b; }
+.avatar-6 { background: #5b4bb7; }
+.avatar-7 { background: #8a5a00; }
+.avatar-8 { background: #36597a; }
 .avatar-lg { width: 64px; height: 64px; font-size: 1.6rem; }
 
 .members { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

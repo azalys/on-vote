@@ -6,7 +6,10 @@ declare(strict_types=1);
  * et connexion PostgreSQL.
  */
 
-const MEMBER_COUNT = 4;
+const MIN_MEMBERS = 2;
+const MAX_MEMBERS = 12;
+const MAX_ADULTS = 6;
+const MAX_CHILDREN = 10;
 const INVITATION_TTL_MINUTES = 15;
 const TRANSFER_TTL_MINUTES = 10;
 const SESSION_COOKIE = 'onvote_session';

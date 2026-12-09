@@ -123,13 +123,13 @@ function plural(count, singular, pluralForm = singular + 's') {
 }
 
 function memberPosition(id) {
-  const index = (state.session?.members || []).findIndex((m) => m.id === id);
-  return index >= 0 ? index + 1 : 1;
+  const member = (state.session?.members || []).find((m) => m.id === id);
+  return member ? member.position : 1;
 }
 
-function avatar(name, id, large = false) {
-  const position = id ? memberPosition(id) : 1;
-  return h('span', { class: `avatar avatar-${position}${large ? ' avatar-lg' : ''}`, 'aria-hidden': 'true' },
+function avatar(name, id, large = false, position = null) {
+  const color = ((position ?? (id ? memberPosition(id) : 1)) - 1) % 8 + 1;
+  return h('span', { class: `avatar avatar-${color}${large ? ' avatar-lg' : ''}`, 'aria-hidden': 'true' },
     (name || '?').charAt(0).toUpperCase());
 }
 
@@ -210,7 +210,7 @@ async function loadSession() {
 }
 
 function signedOut(code) {
-  state.session = { status: code === 'revoked' ? 'revoked' : 'anonymous', familyExists: true };
+  state.session = { ...state.session, status: code === 'revoked' ? 'revoked' : 'anonymous' };
   stopRefresh();
   route();
 }
@@ -269,6 +269,7 @@ const MEMBER_VIEWS = {
 };
 
 const GUEST_VIEWS = {
+  creer: viewSetup,
   rejoindre: viewJoin,
   recuperer: viewRecover,
   transfert: viewTransfer,
@@ -290,7 +291,6 @@ function route() {
   } else {
     renderChrome(null);
     if (GUEST_VIEWS[name]) state.controller = GUEST_VIEWS[name]($app, param) || null;
-    else if (!session.familyExists) state.controller = viewSetup($app);
     else state.controller = viewWelcome($app);
   }
   startRefresh();
@@ -1069,12 +1069,50 @@ function viewSettings(container) {
     });
   });
 
+  // Ajout d'un membre (naissance, enfant qui a désormais un téléphone…).
+  let newKind = 'child';
+  const memberErrors = h('div');
+  const memberName = h('input', { type: 'text', maxlength: '30', autocomplete: 'off', 'aria-label': 'Prénom du nouveau membre', placeholder: 'Prénom' });
+  const addMemberButton = h('button', { type: 'submit', class: 'btn btn-secondary btn-block' }, '＋ Ajouter à la famille');
+  const memberForm = h('form', { class: 'stack', novalidate: true },
+    h('h3', {}, 'Ajouter un membre'),
+    memberErrors,
+    memberName,
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Adulte ou enfant' },
+      ...[['adult', 'Adulte'], ['child', 'Enfant']].map(([kind, label]) => {
+        const chip = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(kind === newKind) }, label);
+        chip.addEventListener('click', () => {
+          newKind = kind;
+          chip.parentElement.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+        });
+        return chip;
+      })),
+    addMemberButton);
+  memberForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!memberName.value.trim()) return memberName.focus();
+    busy(addMemberButton, async () => {
+      try {
+        const data = await api('admin/members', { name: memberName.value, kind: newKind });
+        state.session.members = data.members;
+        toast(`${memberName.value.trim()} fait maintenant partie de la famille`);
+        memberName.value = '';
+        errorBox(memberErrors).clear();
+        last = '';
+        await refresh();
+      } catch (error) {
+        errorBox(memberErrors).show(error.message);
+      }
+    });
+  });
+
   container.append(
     h('section', { class: 'card' },
-      h('h2', {}, '👨‍👩‍👧‍👦 Appareils de la famille'),
+      h('h2', {}, '👨‍👩‍👧‍👦 Membres et appareils'),
       h('p', { class: 'small muted' }, 'Un téléphone par personne. Pour associer un téléphone, génère son QR code et scanne-le avec l\'appareil photo de ce téléphone.'),
       warningZone,
-      devicesZone),
+      devicesZone,
+      memberForm),
     h('section', { class: 'card' },
       h('h2', {}, '🔑 Code de récupération'),
       h('p', { class: 'small muted' }, 'Il permet de remplacer ton téléphone d\'administrateur (perte, changement). Il a été affiché à la création de la famille. Si tu l\'as perdu, génères-en un nouveau et garde-le en lieu sûr.'),
@@ -1147,9 +1185,10 @@ function viewSettings(container) {
       }
       return h('li', { class: 'device-item' },
         h('div', { class: 'input-row' },
-          avatar(profile.name, profile.id),
+          avatar(profile.name, profile.id, false, profile.position),
           h('div', { class: 'list-item-main' },
             h('div', { class: 'list-item-title' }, profile.name, profile.isAdmin ? ' · admin' : '', profile.isMe ? ' (moi)' : ''),
+            h('div', { class: 'small muted' }, profile.kind === 'child' ? 'Enfant' : 'Adulte'),
             h('div', { class: 'small muted' }, status)),
           actions),
         pending && !profile.device ? invitePanel(profile, pending) : null);
@@ -1201,47 +1240,118 @@ function associationNote() {
     'Pas de compte ni d\'e-mail : c\'est ce navigateur qui est associé à ton profil. Si tu effaces ses données, utilises la navigation privée ou un autre navigateur, il faudra une nouvelle association.');
 }
 
+/** Compteur − / + accessible (gros boutons). */
+function stepper({ id, label, value, min, max, onChange }) {
+  const output = h('output', { class: 'stepper-value', id: `${id}-value`, 'aria-live': 'polite' }, value);
+  const minus = h('button', { type: 'button', class: 'stepper-btn', 'aria-label': `Retirer un ${label.toLowerCase().replace(/s$/, '')}` }, '−');
+  const plus = h('button', { type: 'button', class: 'stepper-btn', 'aria-label': `Ajouter un ${label.toLowerCase().replace(/s$/, '')}` }, '+');
+  const sync = () => {
+    output.textContent = value;
+    minus.disabled = value <= min();
+    plus.disabled = value >= max();
+  };
+  minus.addEventListener('click', () => { if (value > min()) { value--; onChange(value); sync(); } });
+  plus.addEventListener('click', () => { if (value < max()) { value++; onChange(value); sync(); } });
+  const el = h('div', { class: 'stepper', role: 'group', 'aria-labelledby': `${id}-label` },
+    h('span', { class: 'stepper-label', id: `${id}-label` }, label), minus, output, plus);
+  el.sync = sync;
+  sync();
+  return el;
+}
+
 function viewSetup(container) {
+  const limits = state.session.limits;
   const errors = h('div');
   const familyName = h('input', { type: 'text', id: 'family-name', maxlength: '60', placeholder: 'La famille Martin', autocomplete: 'off' });
   const setupCode = state.session.setupCodeRequired
     ? h('input', { type: 'text', id: 'setup-code', autocomplete: 'off', required: true })
     : null;
-  const labels = ['Adulte', 'Adulte', 'Enfant', 'Enfant'];
-  const names = labels.map((label, i) => h('input', {
-    type: 'text', maxlength: '30', required: true, autocomplete: 'off', 'aria-label': `Prénom ${i + 1} (${label.toLowerCase()})`, placeholder: `${label} – prénom`,
-  }));
-  let adminIndex = 0;
-  const radios = names.map((_, i) => h('input', { type: 'radio', name: 'me', value: String(i), checked: i === 0, 'aria-label': 'C\'est moi', onchange: () => (adminIndex = i) }));
-  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Créer notre espace');
 
+  // Les champs déjà remplis sont conservés quand on change les nombres.
+  const adults = [];
+  const children = [];
+  let adminIndex = 0; // parmi les adultes
+  const namesZone = h('div');
+
+  function makeInput(kind, i) {
+    const label = kind === 'adult' ? 'Adulte' : 'Enfant';
+    return h('input', {
+      type: 'text', maxlength: '30', autocomplete: 'off',
+      'aria-label': `Prénom ${label.toLowerCase()} ${i + 1}`, placeholder: `${label} ${i + 1} – prénom`,
+    });
+  }
+  function resize(list, kind, count) {
+    while (list.length < count) list.push(makeInput(kind, list.length));
+    list.length = count;
+  }
+  function drawNames() {
+    if (adminIndex >= adults.length) adminIndex = 0;
+    namesZone.replaceChildren(
+      h('h3', {}, 'Adultes'),
+      h('p', { class: 'hint' }, 'Coche « moi » à côté de ton prénom : ce téléphone deviendra le tien et sera administrateur.'),
+      ...adults.map((input, i) => h('div', { class: 'input-row' }, input,
+        h('label', { class: 'chip' },
+          h('input', { type: 'radio', name: 'me', checked: i === adminIndex, 'aria-label': `C'est moi (adulte ${i + 1})`, onchange: () => (adminIndex = i) }),
+          ' moi'))),
+      children.length ? h('h3', {}, 'Enfants') : '',
+      ...children.map((input) => h('div', { class: 'input-row' }, input)));
+  }
+
+  const total = () => adults.length + children.length;
+  let adultStepper;
+  let childStepper;
+  adultStepper = stepper({
+    id: 'adults', label: 'Adultes', value: 2,
+    min: () => Math.max(1, limits.minMembers - children.length),
+    max: () => Math.min(limits.maxAdults, limits.maxMembers - children.length),
+    onChange: (n) => { resize(adults, 'adult', n); drawNames(); childStepper?.sync(); },
+  });
+  childStepper = stepper({
+    id: 'children', label: 'Enfants', value: 2,
+    min: () => Math.max(0, limits.minMembers - adults.length),
+    max: () => Math.min(limits.maxChildren, limits.maxMembers - adults.length),
+    onChange: (n) => { resize(children, 'child', n); drawNames(); adultStepper.sync(); },
+  });
+  resize(adults, 'adult', 2);
+  resize(children, 'child', 2);
+  drawNames();
+  adultStepper.sync();
+  childStepper.sync();
+
+  const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Créer notre espace');
   const form = h('form', { novalidate: true },
-    h('h1', {}, 'Bienvenue sur On vote ? 👋'),
-    h('p', {}, 'Créez l\'espace privé de la famille pour choisir ensemble un film, un jeu ou une sortie.'),
+    h('h1', {}, 'Créer l\'espace de ma famille'),
+    h('p', {}, 'Un espace privé pour choisir ensemble un film, un jeu ou une sortie. Seuls les membres de ta famille y auront accès.'),
     errors,
     h('section', { class: 'card' },
       h('div', { class: 'form-group' }, h('label', { class: 'field', for: 'family-name' }, 'Nom de la famille'), familyName),
-      h('h2', {}, 'Les quatre prénoms'),
-      h('p', { class: 'hint' }, 'Coche « moi » à côté de ton prénom : ce téléphone deviendra le tien et sera administrateur.'),
-      names.map((input, i) => h('div', { class: 'input-row' }, input,
-        h('label', { class: 'chip' }, radios[i], ' moi')))),
+      h('h2', {}, 'Qui fait partie de la famille ?'),
+      h('div', { class: 'stack' }, adultStepper, childStepper),
+      h('p', { class: 'hint' }, `Entre ${limits.minMembers} et ${limits.maxMembers} personnes. Tu pourras ajouter quelqu'un plus tard.`)),
+    h('section', { class: 'card' }, h('h2', {}, 'Les prénoms'), namesZone),
     setupCode ? h('section', { class: 'card' },
-      h('label', { class: 'field', for: 'setup-code' }, 'Code d\'installation'), setupCode,
-      h('p', { class: 'hint' }, 'Défini par la personne qui a installé le serveur (FAMILY_SETUP_CODE).')) : null,
+      h('label', { class: 'field', for: 'setup-code' }, 'Code de création'), setupCode,
+      h('p', { class: 'hint' }, 'Demandé par la personne qui gère ce site (FAMILY_SETUP_CODE).')) : null,
     h('section', { class: 'card' }, associationNote()),
-    submit);
+    submit,
+    h('a', { class: 'btn btn-ghost btn-block', href: '#/' }, 'Annuler'));
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const values = names.map((n) => n.value.trim());
-    if (values.some((v) => !v)) {
-      errorBox(errors).show('Renseigne les quatre prénoms.');
+    const members = [
+      ...adults.map((input) => ({ name: input.value.trim(), kind: 'adult' })),
+      ...children.map((input) => ({ name: input.value.trim(), kind: 'child' })),
+    ];
+    const missing = [...adults, ...children].find((input) => !input.value.trim());
+    if (missing) {
+      errorBox(errors).show(`Renseigne les ${total()} prénoms.`);
+      missing.focus();
       return;
     }
     busy(submit, async () => {
       try {
         const data = await api('setup', {
-          familyName: familyName.value, members: values, adminIndex, setupCode: setupCode?.value,
+          familyName: familyName.value, members, adminIndex, setupCode: setupCode?.value,
         });
         await loadSession();
         showRecoveryCode(container, data.recoveryCode, 'Espace créé !');
@@ -1277,18 +1387,22 @@ function viewWelcome(container) {
     h('h1', {}, revoked ? 'Cet appareil a été déconnecté' : 'Bonjour ! 👋'),
     revoked
       ? notice('warn', 'L\'administrateur de la famille a retiré l\'accès de ce navigateur. Demande-lui une nouvelle invitation si besoin.')
-      : h('p', {}, 'Ce téléphone n\'est pas encore associé à la famille.'),
+      : h('p', {}, 'Bienvenue sur On vote ?, l\'appli pour choisir ensemble un film, un jeu ou une sortie en famille. Ce téléphone n\'est encore associé à aucune famille.'),
     isStandalone() ? h('section', { class: 'card card-highlight' },
       h('h2', {}, 'Tu viens d\'installer l\'app ?'),
       h('p', {}, 'Dans le navigateur déjà associé, va dans Réglages → « Générer un code de transfert », puis saisis-le ici.'),
       h('a', { class: 'btn btn-block', href: '#/transfert' }, 'Entrer un code de transfert')) : null,
     h('section', { class: 'card' },
-      h('h2', {}, 'Rejoindre la famille'),
+      h('h2', {}, 'Rejoindre ma famille'),
       h('ol', { class: 'steps' },
         h('li', {}, 'Demande à l\'administrateur d\'ouvrir Réglages → Appareils de la famille.'),
         h('li', {}, 'Il génère le QR code de ton profil.'),
         h('li', {}, 'Scanne-le avec l\'appareil photo de ce téléphone, ou ouvre le lien qu\'il t\'envoie.')),
       associationNote()),
+    revoked ? null : h('section', { class: 'card stack' },
+      h('h2', {}, 'Nouvelle famille ?'),
+      h('p', {}, 'Crée l\'espace privé de ta famille, puis invite chacun avec un QR code.'),
+      h('a', { class: 'btn btn-block', href: '#/creer' }, 'Créer l\'espace de ma famille')),
     h('section', { class: 'card stack' },
       h('h2', {}, 'Autres cas'),
       isStandalone() ? null : h('a', { class: 'btn btn-secondary btn-block', href: '#/transfert' }, 'J\'ai installé l\'app : code de transfert'),

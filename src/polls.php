@@ -89,7 +89,7 @@ function poll_view(string $pollId, array $me): array
         ], $options),
         'members'       => $members,
         'completeCount' => $completeCount,
-        'memberCount'   => MEMBER_COUNT,
+        'memberCount'   => count($members),
         'canClose'      => !$closed && $completeCount >= 1
                            && ($poll['created_by'] === $me['profile_id'] || $me['is_admin']),
         'canManage'     => $poll['created_by'] === $me['profile_id'] || (bool) $me['is_admin'],
@@ -186,12 +186,13 @@ function close_poll(array $poll, ?string $closedBy): void
     );
 }
 
-/** Clôture automatique quand les quatre membres ont répondu à tout. */
+/** Clôture automatique quand tous les membres de la famille ont répondu à tout. */
 function maybe_auto_close(array $poll): void
 {
     $total = option_count($poll['id']);
-    $complete = array_filter(poll_progress($poll), fn($m) => $total > 0 && (int) $m['answered'] === $total);
-    if (count($complete) === MEMBER_COUNT) {
+    $progress = poll_progress($poll);
+    $complete = array_filter($progress, fn($m) => $total > 0 && (int) $m['answered'] === $total);
+    if (count($complete) === count($progress)) {
         close_poll($poll, null);
     }
 }

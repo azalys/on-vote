@@ -95,12 +95,20 @@ try {
   /* ---------- 1. Création de la famille par le premier adulte ---------- */
   const gwen = await newPhone('Gwen');
   await gwen.goto(BASE);
-  await gwen.getByRole('heading', { name: /Bienvenue/ }).waitFor();
+  await gwen.getByRole('link', { name: 'Créer l\'espace de ma famille' }).click();
+  await gwen.getByRole('heading', { name: 'Créer l\'espace de ma famille' }).waitFor();
   await gwen.getByLabel('Nom de la famille').fill('Famille Test');
-  const names = ['Gwen', 'Alex', 'Léa', 'Tom'];
-  for (let i = 0; i < 4; i++) {
-    await gwen.getByLabel(new RegExp(`Prénom ${i + 1}`)).fill(names[i]);
-  }
+  // Composition par défaut : 2 adultes et 2 enfants. On vérifie que changer
+  // les nombres conserve les prénoms déjà saisis.
+  await gwen.getByLabel('Prénom adulte 1').fill('Gwen');
+  await gwen.getByLabel('Prénom adulte 2').fill('Alex');
+  await gwen.getByRole('button', { name: 'Ajouter un adulte' }).click();
+  await gwen.getByLabel('Prénom adulte 3').waitFor();
+  await gwen.getByRole('button', { name: 'Retirer un adulte' }).click();
+  assert.equal(await gwen.getByLabel('Prénom adulte 3').count(), 0);
+  assert.equal(await gwen.getByLabel('Prénom adulte 2').inputValue(), 'Alex');
+  await gwen.getByLabel('Prénom enfant 1').fill('Léa');
+  await gwen.getByLabel('Prénom enfant 2').fill('Tom');
   await gwen.getByRole('button', { name: 'Créer notre espace' }).click();
   const recoveryCode = (await gwen.getByLabel('Code de récupération').textContent()).trim();
   assert.match(recoveryCode, /^[A-Z0-9]{4}(-[A-Z0-9]{4}){4}$/);
@@ -108,8 +116,10 @@ try {
   assert.equal(sql('SELECT count(*) FROM families'), '1', 'une seule famille');
   await gwen.getByLabel('J\'ai bien noté mon code').check();
   await gwen.getByRole('button', { name: 'Continuer' }).click();
-  await gwen.getByRole('heading', { name: /Appareils de la famille/ }).waitFor();
-  log('Famille créée, Gwen administratrice en 1re place, code de récupération stocké en empreinte');
+  await gwen.getByRole('heading', { name: /Membres et appareils/ }).waitFor();
+  assert.equal(sql("SELECT string_agg(name || ':' || kind || ':' || is_admin, ',' ORDER BY position) FROM profiles"),
+    'Gwen:adult:true,Alex:adult:false,Léa:child:false,Tom:child:false');
+  log('Famille créée (2 adultes, 2 enfants), Gwen administratrice, code de récupération stocké en empreinte');
 
   const cookie = (await gwen.context().cookies()).find((c) => c.name === 'onvote_session');
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Lax', 'cookie HttpOnly + SameSite');
@@ -118,9 +128,10 @@ try {
 
   const intruder = await newPhone('Intrus');
   await intruder.goto(BASE);
-  assert.equal((await call(intruder, 'setup', { members: ['a', 'b', 'c', 'd'], adminIndex: 0 })).status, 409);
   assert.equal((await call(intruder, 'home')).status, 401);
-  log('Une seconde famille ne peut pas être créée ; sans session, aucun accès');
+  assert.equal((await call(gwen, 'setup', { members: [{ name: 'X', kind: 'adult' }, { name: 'Y', kind: 'child' }], adminIndex: 0 })).status, 409);
+  assert.equal((await call(intruder, 'setup', { members: [{ name: 'X', kind: 'child' }, { name: 'Y', kind: 'child' }], adminIndex: 0 })).status, 422);
+  log('Sans session, aucun accès ; un navigateur déjà associé ne crée pas d\'autre famille ; il faut un adulte');
 
   /* ---------- 2. Association d'Alex et Léa par QR code ---------- */
   const alex = await newPhone('Alex');
@@ -222,7 +233,7 @@ try {
 
   // Un lien de vote seul ne donne aucun accès.
   await intruder.goto(`${BASE}/#/vote/${pollId}`);
-  await intruder.getByText('pas encore associé').waitFor();
+  await intruder.getByText('associé à aucune famille').waitFor();
   assert.equal((await call(intruder, `polls/${pollId}`)).status, 401);
   log('Le lien du vote ne donne aucun accès à un appareil non associé');
 
@@ -397,7 +408,64 @@ try {
   assert.equal(reuse.status, 403);
   log('Code de récupération : nouveau téléphone admin, ancien déconnecté, code à usage unique');
 
-  /* ---------- 14. Protection CSRF ---------- */
+  /* ---------- 14. Deux familles sur la même installation : isolement ---------- */
+  const other = await newPhone('Famille Autre');
+  await other.goto(BASE);
+  const created = await call(other, 'setup', {
+    familyName: 'Famille Autre', adminIndex: 0,
+    members: [{ name: 'Sam', kind: 'adult' }, { name: 'Gwen', kind: 'child' }],
+  });
+  assert.equal(created.status, 201, 'une seconde famille peut être créée');
+  assert.equal(sql('SELECT count(*) FROM families'), '2');
+  log('Une seconde famille (1 adulte, 1 enfant) est créée sur la même installation');
+
+  const firstIdea = sql("SELECT id FROM ideas WHERE title = 'Film D'");
+  const leaId = sql("SELECT id FROM profiles WHERE name = 'Léa'");
+  assert.equal((await call(other, `polls/${pollId}`)).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/answers`, { optionId: optionA, value: 2 })).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/options`, { label: 'Intrus' })).status, 404);
+  assert.equal((await call(other, `polls/${pollId}/draw`, {})).status, 404);
+  assert.equal((await call(other, `ideas/${firstIdea}/delete`, {})).status, 404);
+  assert.equal((await call(other, 'admin/invitations', { profileId: leaId })).status, 404);
+  assert.equal((await call(other, 'admin/devices/revoke', { profileId: leaId })).status, 404);
+  const otherHome = (await call(other, 'home')).data;
+  assert.deepEqual([otherHome.current, otherHome.history], [null, []]);
+  assert.deepEqual((await call(other, 'ideas')).data.ideas, []);
+  assert.deepEqual((await call(other, 'history')).data.polls, []);
+  assert.deepEqual((await call(other, 'admin/devices')).data.profiles.map((p) => p.name), ['Sam', 'Gwen']);
+  const stolenIdea = await call(other, 'polls', { question: 'Q ?', options: [{ ideaId: firstIdea }, { label: 'B' }] });
+  assert.equal(stolenIdea.status, 404);
+  log('La seconde famille ne voit ni ne modifie rien de la première (votes, idées, membres, appareils)');
+
+  // Chaque famille a son propre vote en cours, et sa clôture automatique à 2 membres.
+  const otherPoll = await call(other, 'polls', { question: 'On sort ?', options: [{ label: 'Parc' }, { label: 'Musée' }] });
+  assert.equal(otherPoll.status, 201);
+  for (const option of otherPoll.data.options) {
+    await call(other, `polls/${otherPoll.data.id}/answers`, { optionId: option.id, value: 2 });
+  }
+  const otherKid = await newPhone('Famille Autre – enfant');
+  await otherKid.goto(BASE);
+  const kidInvite = await call(other, 'admin/invitations', { profileId: otherHome && (await call(other, 'admin/devices')).data.profiles[1].id });
+  await call(otherKid, 'invitations/accept', { token: kidInvite.data.url.split('/').pop() });
+  let last;
+  for (const option of otherPoll.data.options) {
+    last = await call(otherKid, `polls/${otherPoll.data.id}/answers`, { optionId: option.id, value: option.label === 'Parc' ? 2 : 0 });
+  }
+  assert.equal(last.data.closed, true);
+  assert.equal(last.data.result.countedCount, 2);
+  assert.equal((await call(lea, 'home')).data.history.some((p) => p.question === 'On sort ?'), false);
+  assert.equal((await call(otherKid, `polls/${pollId}`)).status, 404);
+  log('Vote de la seconde famille clos automatiquement à 2 membres, invisible pour la première');
+
+  /* ---------- 15. Ajout d'un membre ---------- */
+  const added = await call(gwenNew, 'admin/members', { name: 'Zoé', kind: 'child' });
+  assert.equal(added.status, 201);
+  assert.deepEqual(added.data.members.map((m) => `${m.name}:${m.kind}`), ['Gwen:adult', 'Alex:adult', 'Léa:child', 'Tom:child', 'Zoé:child']);
+  assert.equal((await call(gwenNew, 'admin/members', { name: 'zoé', kind: 'child' })).status, 409);
+  assert.equal((await call(alex, 'admin/members', { name: 'Max', kind: 'child' })).status, 403);
+  log('L\'administratrice ajoute Zoé (enfant) ; doublon et non-admin refusés');
+
+  /* ---------- 16. Protection CSRF ---------- */
   const csrf = await call(alex, 'ideas', { title: 'x', category: 'Film' }, {});
   assert.equal(csrf.status, 403);
   log('Une requête sans en-tête de l\'application est refusée (CSRF)');

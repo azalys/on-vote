@@ -8,13 +8,30 @@ declare(strict_types=1);
 
 function members_of(string $familyId, ?string $meProfileId = null): array
 {
-    $rows = q('SELECT id, name, position, is_admin FROM profiles WHERE family_id = ? ORDER BY position', [$familyId])->fetchAll();
+    $rows = q('SELECT id, name, position, kind, is_admin FROM profiles WHERE family_id = ? ORDER BY position', [$familyId])->fetchAll();
     return array_map(fn($p) => [
-        'id'      => $p['id'],
-        'name'    => $p['name'],
-        'isAdmin' => (bool) $p['is_admin'],
-        'isMe'    => $p['id'] === $meProfileId,
+        'id'       => $p['id'],
+        'name'     => $p['name'],
+        'kind'     => $p['kind'],
+        'position' => (int) $p['position'],
+        'isAdmin'  => (bool) $p['is_admin'],
+        'isMe'     => $p['id'] === $meProfileId,
     ], $rows);
+}
+
+function member_count(string $familyId): int
+{
+    return (int) q('SELECT count(*) FROM profiles WHERE family_id = ?', [$familyId])->fetchColumn();
+}
+
+/** Nettoie et valide un prénom. */
+function clean_name(mixed $name): string
+{
+    $name = is_string($name) ? trim(preg_replace('/\s+/u', ' ', $name)) : '';
+    if ($name === '' || mb_strlen($name) > 30) {
+        fail(422, 'members', 'Chaque prénom doit faire entre 1 et 30 caractères.');
+    }
+    return $name;
 }
 
 /** GET /session — qui suis-je ? */
@@ -31,61 +48,82 @@ function api_session(): never
             'family'     => ['name' => $device['family_name']],
             'members'    => members_of($device['family_id'], $device['profile_id']),
             'categories' => IDEA_CATEGORIES,
+            'limits'     => family_limits(),
         ]);
     }
     json_response([
         'status'            => $device ? 'revoked' : 'anonymous',
-        'familyExists'      => (bool) q('SELECT EXISTS (SELECT 1 FROM families)')->fetchColumn(),
         'setupCodeRequired' => env('FAMILY_SETUP_CODE') !== '',
+        'limits'            => family_limits(),
     ]);
 }
 
-/** POST /setup — création de l'espace familial par le premier adulte. */
+function family_limits(): array
+{
+    return ['maxAdults' => MAX_ADULTS, 'maxChildren' => MAX_CHILDREN, 'minMembers' => MIN_MEMBERS, 'maxMembers' => MAX_MEMBERS];
+}
+
+/**
+ * POST /setup — création d'un nouvel espace familial par un adulte.
+ * Corps : { familyName, members: [{ name, kind: "adult"|"child" }], adminIndex, setupCode? }
+ * adminIndex désigne, dans members, l'adulte qui crée l'espace.
+ */
 function api_setup(): never
 {
     $setupCode = env('FAMILY_SETUP_CODE');
     if ($setupCode !== '' && !hash_equals($setupCode, (string) (request_body()['setupCode'] ?? ''))) {
-        fail(403, 'bad_setup_code', 'Code d\'installation incorrect.');
+        fail(403, 'bad_setup_code', 'Code de création incorrect.');
     }
+    $device = current_device();
+    if ($device && $device['revoked_at'] === null) {
+        fail(409, 'already_associated', 'Ce navigateur est déjà associé au profil de ' . $device['name'] . ' dans une famille.');
+    }
+
     $familyName = input_string('familyName', 60, false) ?? 'Notre famille';
     $members = request_body()['members'] ?? null;
     $adminIndex = request_body()['adminIndex'] ?? null;
 
-    if (!is_array($members) || count($members) !== MEMBER_COUNT) {
-        fail(422, 'members', 'Indique les ' . MEMBER_COUNT . ' prénoms.');
+    if (!is_array($members) || !array_is_list($members)) {
+        fail(422, 'members', 'Indique les prénoms de la famille.');
     }
-    $names = [];
-    foreach (array_values($members) as $name) {
-        $name = is_string($name) ? trim(preg_replace('/\s+/u', ' ', $name)) : '';
-        if ($name === '' || mb_strlen($name) > 30) {
-            fail(422, 'members', 'Chaque prénom doit faire entre 1 et 30 caractères.');
+    $profiles = [];
+    foreach ($members as $member) {
+        $kind = is_array($member) ? ($member['kind'] ?? null) : null;
+        if (!in_array($kind, ['adult', 'child'], true)) {
+            fail(422, 'members', 'Chaque membre doit être un adulte ou un enfant.');
         }
-        $names[] = $name;
+        $profiles[] = ['name' => clean_name($member['name'] ?? null), 'kind' => $kind];
     }
-    if (count(array_unique(array_map('mb_strtolower', $names))) !== MEMBER_COUNT) {
+    $adults = count(array_filter($profiles, fn($p) => $p['kind'] === 'adult'));
+    $children = count($profiles) - $adults;
+    if ($adults < 1 || $adults > MAX_ADULTS) {
+        fail(422, 'members', 'Il faut entre 1 et ' . MAX_ADULTS . ' adultes.');
+    }
+    if ($children > MAX_CHILDREN) {
+        fail(422, 'members', 'Pas plus de ' . MAX_CHILDREN . ' enfants.');
+    }
+    if (count($profiles) < MIN_MEMBERS || count($profiles) > MAX_MEMBERS) {
+        fail(422, 'members', 'Une famille compte entre ' . MIN_MEMBERS . ' et ' . MAX_MEMBERS . ' membres.');
+    }
+    if (count(array_unique(array_map(fn($p) => mb_strtolower($p['name']), $profiles))) !== count($profiles)) {
         fail(422, 'members', 'Deux prénoms sont identiques.');
     }
-    if (!is_int($adminIndex) || $adminIndex < 0 || $adminIndex >= MEMBER_COUNT) {
-        fail(422, 'admin', 'Choisis ton profil.');
+    if (!is_int($adminIndex) || !isset($profiles[$adminIndex]) || $profiles[$adminIndex]['kind'] !== 'adult') {
+        fail(422, 'admin', 'Choisis ton prénom parmi les adultes.');
     }
 
     $recoveryCode = readable_code(20);
 
-    transaction(function () use ($familyName, $names, $adminIndex, $recoveryCode) {
-        // Verrou global : deux créations simultanées ne peuvent pas aboutir.
-        q('SELECT pg_advisory_xact_lock(424242)');
-        if (q('SELECT EXISTS (SELECT 1 FROM families)')->fetchColumn()) {
-            fail(409, 'family_exists', 'L\'espace familial existe déjà. Demande une invitation à l\'administrateur.');
-        }
+    transaction(function () use ($familyName, $profiles, $adminIndex, $recoveryCode) {
         $familyId = q('INSERT INTO families (name, recovery_hash) VALUES (?, ?) RETURNING id', [$familyName, token_hash($recoveryCode)])->fetchColumn();
 
         // Le profil de l'administrateur occupe la première place.
-        $ordered = array_merge([$names[$adminIndex]], array_values(array_diff_key($names, [$adminIndex => true])));
+        $ordered = array_merge([$profiles[$adminIndex]], array_values(array_diff_key($profiles, [$adminIndex => true])));
         $adminProfileId = null;
-        foreach ($ordered as $i => $name) {
+        foreach ($ordered as $i => $profile) {
             $id = q(
-                'INSERT INTO profiles (family_id, position, name, is_admin) VALUES (?, ?, ?, ?) RETURNING id',
-                [$familyId, $i + 1, $name, $i === 0 ? 'true' : 'false']
+                'INSERT INTO profiles (family_id, position, name, kind, is_admin) VALUES (?, ?, ?, ?, ?) RETURNING id',
+                [$familyId, $i + 1, $profile['name'], $profile['kind'], $i === 0 ? 'true' : 'false']
             )->fetchColumn();
             $adminProfileId ??= $id;
         }
@@ -93,6 +131,41 @@ function api_setup(): never
     });
 
     json_response(['recoveryCode' => $recoveryCode], 201);
+}
+
+/** POST /admin/members — ajoute un membre à la famille. */
+function api_admin_add_member(): never
+{
+    $me = require_admin();
+    $name = clean_name(request_body()['name'] ?? null);
+    $kind = request_body()['kind'] ?? null;
+    if (!in_array($kind, ['adult', 'child'], true)) {
+        fail(422, 'kind', 'Choisis adulte ou enfant.');
+    }
+    $id = transaction(function () use ($me, $name, $kind) {
+        // Verrou sur la famille : deux ajouts simultanés ne prennent pas la même place.
+        q('SELECT id FROM families WHERE id = ? FOR UPDATE', [$me['family_id']]);
+        $rows = q('SELECT kind, lower(name) AS name, position FROM profiles WHERE family_id = ?', [$me['family_id']])->fetchAll();
+        if (in_array(mb_strtolower($name), array_column($rows, 'name'), true)) {
+            fail(409, 'duplicate_name', 'Il y a déjà un membre qui s\'appelle ' . $name . '.');
+        }
+        $sameKind = count(array_filter($rows, fn($r) => $r['kind'] === $kind));
+        if ($kind === 'adult' && $sameKind >= MAX_ADULTS) {
+            fail(409, 'too_many', 'Pas plus de ' . MAX_ADULTS . ' adultes.');
+        }
+        if ($kind === 'child' && $sameKind >= MAX_CHILDREN) {
+            fail(409, 'too_many', 'Pas plus de ' . MAX_CHILDREN . ' enfants.');
+        }
+        if (count($rows) >= MAX_MEMBERS) {
+            fail(409, 'too_many', 'Une famille compte au plus ' . MAX_MEMBERS . ' membres.');
+        }
+        $position = max(array_map('intval', array_column($rows, 'position'))) + 1;
+        return q(
+            'INSERT INTO profiles (family_id, position, name, kind) VALUES (?, ?, ?, ?) RETURNING id',
+            [$me['family_id'], $position, $name, $kind]
+        )->fetchColumn();
+    });
+    json_response(['id' => $id, 'members' => members_of($me['family_id'], $me['profile_id'])], 201);
 }
 
 /** Charge une invitation à partir du jeton et vérifie sa validité. */
@@ -236,12 +309,12 @@ function api_transfer_redeem(): never
     json_response(['profileName' => $name]);
 }
 
-/** GET /admin/devices — état des quatre profils. */
+/** GET /admin/devices — état des profils de la famille. */
 function api_admin_devices(): never
 {
     $me = require_admin();
     $rows = q(
-        "SELECT p.id, p.name, p.is_admin,
+        "SELECT p.id, p.name, p.kind, p.position, p.is_admin,
                 d.created_at AS device_since, d.last_seen_at, d.user_agent,
                 i.expires_at AS invitation_expires_at
            FROM profiles p
@@ -256,6 +329,8 @@ function api_admin_devices(): never
         'profiles' => array_map(fn($r) => [
             'id'                  => $r['id'],
             'name'                => $r['name'],
+            'kind'                => $r['kind'],
+            'position'            => (int) $r['position'],
             'isAdmin'             => (bool) $r['is_admin'],
             'isMe'                => $r['id'] === $me['profile_id'],
             'device'              => $r['device_since'] ? [
@@ -359,6 +434,9 @@ function api_admin_revoke(): never
     }
     if ($profileId === $me['profile_id']) {
         fail(409, 'self', 'Tu ne peux pas révoquer ton propre appareil. Utilise le code de récupération sur ton nouveau téléphone.');
+    }
+    if (!q('SELECT 1 FROM profiles WHERE id = ? AND family_id = ?', [$profileId, $me['family_id']])->fetchColumn()) {
+        fail(404, 'profile', 'Profil introuvable.');
     }
     $count = q(
         'UPDATE devices SET revoked_at = now() WHERE profile_id = ? AND family_id = ? AND revoked_at IS NULL',
