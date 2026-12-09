@@ -59,9 +59,24 @@ function db(): PDO
     if ($url === '') {
         throw new RuntimeException('DATABASE_URL n\'est pas configurée (voir .env.example).');
     }
+    $form = ' Forme attendue : postgres://utilisateur:motdepasse@hote:5432/base';
+    if (!preg_match('#^postgres(ql)?://#', $url)) {
+        throw new RuntimeException('DATABASE_URL doit commencer par « postgres:// » (début lu : « ' . substr($url, 0, 11) . ' »).' . $form);
+    }
+    if (preg_match('/\s/', $url)) {
+        throw new RuntimeException('DATABASE_URL contient un espace : retire-le.' . $form);
+    }
+    if (substr_count($url, '@') !== 1) {
+        throw new RuntimeException('DATABASE_URL doit contenir exactement un « @ » (avant le nom du serveur). Si ton mot de passe contient « @ », remplace-le par %40.' . $form);
+    }
     $parts = parse_url($url);
-    if (!$parts || !in_array($parts['scheme'] ?? '', ['postgres', 'postgresql'], true)) {
-        throw new RuntimeException('DATABASE_URL doit être de la forme postgres://utilisateur:motdepasse@hote:5432/base');
+    if (!$parts) {
+        throw new RuntimeException('DATABASE_URL illisible. Causes fréquentes : port qui n\'est pas un nombre, ou mot de passe contenant « / », « : », « # » ou « ? » (encode-les : %2F, %3A, %23, %3F).' . $form);
+    }
+    foreach (['user' => 'l\'utilisateur', 'pass' => 'le mot de passe', 'host' => 'le serveur', 'path' => 'le nom de la base'] as $key => $label) {
+        if (($parts[$key] ?? '') === '' || ($key === 'path' && ltrim($parts['path'], '/') === '')) {
+            throw new RuntimeException("DATABASE_URL : il manque $label." . $form);
+        }
     }
     $dsn = sprintf(
         'pgsql:host=%s;port=%d;dbname=%s',
