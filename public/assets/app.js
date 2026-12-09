@@ -706,7 +706,7 @@ function viewPoll(container, pollId) {
     proposeErrors,
     h('div', { class: 'form-group' },
       h('label', { class: 'field', for: 'free-proposal' }, 'J\'ai une idée :'), freeInput),
-    h('h3', {}, 'Ou pioche dans les suggestions'),
+    h('h3', {}, 'Pas d\'idée ? Je pioche dans la réserve d\'idées :'),
     filterZone,
     ideasZone,
     h('div', { class: 'sticky-actions' }, choiceZone, readyButton));
