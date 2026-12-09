@@ -338,6 +338,19 @@ function memberStatusList(members, { phase = 'vote', counted = [], onRemind = nu
   }));
 }
 
+/** 🔔 Relance un membre qui n'a pas encore répondu ; renvoie la vue du vote à jour. */
+async function remindMember(pollId, member, button, onDone) {
+  await busy(button, async () => {
+    try {
+      const next = await api(`polls/${pollId}/remind`, { profileId: member.id });
+      toast(`🔔 ${next.reminded} a été relancé`);
+      onDone?.(next);
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+}
+
 function viewHome(container) {
   const currentZone = h('div', {}, h('div', { class: 'spinner' }, 'Chargement…'));
   const historyZone = h('div');
@@ -384,7 +397,11 @@ function viewHome(container) {
         h('h1', { id: 'current-title' }, poll.question),
         poll.themes.length ? h('div', { class: 'chips' }, poll.themes.map((t) => h('span', { class: 'tag' }, t))) : '',
         h('p', { class: 'progress-line' }, line),
-        memberStatusList(poll.members, { phase: poll.phase }),
+        memberStatusList(poll.members, {
+          phase: poll.phase,
+          onRemind: (m, button) => remindMember(poll.id, m, button, () => { last = ''; refresh(); }),
+        }),
+        poll.members.some((m) => m.remindable) ? h('p', { class: 'hint' }, 'Quelqu\'un met du temps ? Touche 🔔 pour lui envoyer une notification.') : '',
         h('div', { class: 'stack' },
           h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` }, action))),
       h('button', { class: 'btn btn-secondary btn-block', disabled: true }, '＋ Lancer un vote'),
@@ -894,16 +911,8 @@ function viewPoll(container, pollId) {
     renderActions();
   }
 
-  async function remind(member, button) {
-    await busy(button, async () => {
-      try {
-        const next = await api(`polls/${pollId}/remind`, { profileId: member.id });
-        toast(`🔔 ${next.reminded} a été relancé`);
-        apply(next);
-      } catch (error) {
-        toast(error.message, true);
-      }
-    });
+  function remind(member, button) {
+    return remindMember(pollId, member, button, apply);
   }
 
   function renderProposing() {
@@ -1159,7 +1168,8 @@ function viewSettings(container) {
       h('h3', {}, 'Transférer vers l\'app installée'),
       h('p', { class: 'small muted' }, 'Sur iPhone, l\'app installée peut ne pas partager la connexion de Safari. Ce code permet de la reprendre sans nouvelle invitation.'),
       transferSection()),
-    notificationSection());
+    notificationSection(),
+    h('p', { class: 'small muted center' }, `Version ${document.querySelector('meta[name="app-version"]')?.content || 'locale'}`));
 
   if (!me.isAdmin) return null;
 

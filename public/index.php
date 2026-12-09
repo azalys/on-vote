@@ -7,6 +7,8 @@ declare(strict_types=1);
  */
 
 $version = static fn(string $file): string => (string) @filemtime(__DIR__ . '/' . $file);
+// Écrit par deploy.sh : permet de vérifier dans Réglages quelle version est en ligne.
+$appVersion = trim((string) @file_get_contents(dirname(__DIR__) . '/VERSION')) ?: 'locale';
 
 header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 header('Referrer-Policy: no-referrer');
@@ -20,6 +22,7 @@ header('Cache-Control: no-cache');
     <meta name="theme-color" content="#fff7ee">
     <meta name="description" content="Choisir ensemble un film, un jeu ou une sortie en famille.">
     <meta name="robots" content="noindex, nofollow">
+    <meta name="app-version" content="<?= htmlspecialchars($appVersion) ?>">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="On vote ?">

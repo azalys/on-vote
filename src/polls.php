@@ -16,7 +16,7 @@ declare(strict_types=1);
  */
 
 const ANSWER_LABELS = [2 => 'Carrément', 1 => 'Ça me va', 0 => 'Pas ce soir'];
-const REMIND_COOLDOWN_MINUTES = 10;
+const REMIND_COOLDOWN_MINUTES = 1;
 
 function load_poll(string $id, array $me, bool $lock = false): array
 {
@@ -546,7 +546,7 @@ function api_poll_remind(string $id): never
             [$id, $target['id'], REMIND_COOLDOWN_MINUTES]
         )->fetchColumn();
         if ($recent) {
-            fail(429, 'too_soon', "{$target['name']} a déjà été relancé il y a moins de " . REMIND_COOLDOWN_MINUTES . ' minutes.');
+            fail(429, 'too_soon', "{$target['name']} vient d'être relancé. Attends une minute avant de recommencer.");
         }
         $subs = q(
             'SELECT s.id, s.endpoint, s.p256dh, s.auth

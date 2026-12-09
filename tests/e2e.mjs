@@ -418,11 +418,15 @@ try {
   const leaProfile = sql("SELECT id FROM profiles WHERE name = 'Léa'");
   const tomProfile = sql("SELECT id FROM profiles WHERE name = 'Tom'");
   const alexProfile = sql("SELECT id FROM profiles WHERE name = 'Alex'");
-  assert.equal((await call(alex, `polls/${pollId}/remind`, { profileId: leaProfile })).status, 429, 'une relance toutes les 10 minutes');
+  assert.equal((await call(alex, `polls/${pollId}/remind`, { profileId: leaProfile })).status, 429, 'une relance par minute au plus');
   assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: tomProfile })).data.error, 'no_notifications');
   assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: alexProfile })).data.error, 'not_waiting');
   assert.equal((await call(gwen, `polls/${pollId}/remind`, { profileId: gwenId0() })).status, 422);
   assert.equal(pushInbox.length, 1);
+  // La 🔔 est aussi sur l'accueil (Léa, qui réfléchit encore, peut relancer Tom).
+  await lea.goto(BASE);
+  await lea.getByRole('button', { name: 'Relancer Tom par une notification' }).waitFor();
+  assert.equal(await lea.locator('.remind-btn').count(), 1);
   log('🔔 Gwen relance Léa (notification reçue) ; pas deux fois en 10 min, ni Tom (sans notifications), ni Alex (prêt), ni elle-même');
 
   // Léa propose la même chose que Gwen (écrit autrement) : une seule option, deux autrices.
