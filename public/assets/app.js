@@ -395,7 +395,7 @@ function viewHome(container) {
       h('section', { class: 'card card-highlight', 'aria-labelledby': 'current-title' },
         h('p', { class: 'muted small' }, `Vote en cours · lancé par ${poll.createdBy}`),
         h('h1', { id: 'current-title' }, poll.question),
-        poll.themes.length ? h('div', { class: 'chips' }, poll.themes.map((t) => h('span', { class: 'tag' }, t))) : '',
+        poll.themes.length ? h('div', { class: 'chips poll-themes' }, poll.themes.map((t) => h('span', { class: 'tag' }, t))) : '',
         h('p', { class: 'progress-line' }, line),
         memberStatusList(poll.members, {
           phase: poll.phase,
@@ -881,7 +881,7 @@ function viewPoll(container, pollId) {
     headZone.replaceChildren(
       h('p', { class: 'muted small' }, labels[data.phase], data.phase !== 'closed' ? ` · lancé par ${data.createdBy.name}` : ''),
       h('h1', {}, data.question),
-      data.themes.length ? h('div', { class: 'chips' }, data.themes.map((t) => h('span', { class: 'tag' }, t))) : '');
+      data.themes.length ? h('div', { class: 'chips poll-themes' }, data.themes.map((t) => h('span', { class: 'tag' }, t))) : '');
 
     proposeZone.hidden = !(data.phase === 'propose' && !data.mySubmission);
     if (data.phase === 'propose') {
@@ -920,7 +920,7 @@ function viewPoll(container, pollId) {
       bodyZone.replaceChildren();
       return;
     }
-    const changeButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Changer ma proposition');
+    const changeButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block change-proposal' }, 'Changer ma proposition');
     changeButton.addEventListener('click', () => busy(changeButton, async () => {
       try {
         const previous = data.mySubmission;
