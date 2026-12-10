@@ -101,6 +101,10 @@ const pushServer = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const name = decodeURIComponent(req.url.split('/').pop());
+    if (name === 'panne') {
+      res.writeHead(500).end('service en panne');
+      return;
+    }
     try {
       const [, token, key] = req.headers.authorization.match(/^vapid t=([^,]+), k=(.+)$/);
       const [head, claims, signature] = token.split('.');
@@ -673,6 +677,19 @@ try {
   assert.equal((await call(gwenNew, 'admin/members', { name: 'zoé', kind: 'child' })).status, 409);
   assert.equal((await call(alex, 'admin/members', { name: 'Max', kind: 'child' })).status, 403);
   log('L\'administratrice ajoute Zoé (enfant) ; doublon et non-admin refusés');
+
+  /* ---------- 15b. Diagnostic des notifications ---------- */
+  const flags = Object.fromEntries((await call(gwenNew, 'admin/devices')).data.profiles.map((p) => [p.name, p.device?.notifications]));
+  assert.equal(flags['Léa'], true);
+  assert.equal(flags['Tom'], false);
+  assert.deepEqual((await call(tomApp, 'push/test', {})).data, { sent: 0, errors: ['le serveur n\'a aucun abonnement pour ce téléphone'] });
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  await call(tomApp, 'push/subscribe', { endpoint: 'http://127.0.0.1:8102/push/panne', keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') } });
+  const failed = (await call(tomApp, 'push/test', {})).data;
+  assert.equal(failed.sent, 0);
+  assert.match(failed.errors[0], /réponse 500 du service de notification : service en panne/);
+  log('Diagnostic : l\'admin voit qui a activé les notifications ; l\'essai explique pourquoi un envoi échoue');
 
   /* ---------- 16. Protection CSRF ---------- */
   const csrf = await call(alex, 'ideas', { title: 'x', category: 'Film' }, {});

@@ -224,7 +224,13 @@ function push_to_subscriptions(array $subs, array $message): int
             } elseif ($code === 404 || $code === 410) {
                 q('DELETE FROM push_subscriptions WHERE id = ?', [$id]); // abonnement expiré
             } else {
-                error_log("[on-vote] notification refusée ($code) : " . substr((string) curl_multi_getcontent($ch), 0, 200));
+                $detail = $code ? "réponse $code du service de notification : " . substr(trim((string) curl_multi_getcontent($ch)), 0, 200)
+                                : 'connexion impossible au service de notification (' . curl_error($ch) . ')';
+                $GLOBALS['push_errors'][] = $detail;
+                error_log('[on-vote] notification non envoyée, ' . $detail);
+            }
+            if ($code === 404 || $code === 410) {
+                $GLOBALS['push_errors'][] = "abonnement expiré (réponse $code) : il faut réactiver les notifications sur ce téléphone";
             }
             curl_multi_remove_handle($multi, $ch);
             curl_close($ch);
@@ -232,6 +238,7 @@ function push_to_subscriptions(array $subs, array $message): int
         curl_multi_close($multi);
         return $sent;
     } catch (Throwable $e) {
+        $GLOBALS['push_errors'][] = 'erreur du serveur : ' . $e->getMessage();
         error_log('[on-vote] notifications : ' . $e->getMessage());
         return 0;
     }
@@ -296,10 +303,18 @@ function api_push_unsubscribe(): never
 function api_push_test(): never
 {
     $me = require_member();
-    json_response(['sent' => push_to_device($me['device_id'], [
+    $GLOBALS['push_errors'] = [];
+    if (!q('SELECT 1 FROM push_subscriptions WHERE device_id = ?', [$me['device_id']])->fetchColumn()) {
+        json_response(['sent' => 0, 'errors' => ['le serveur n\'a aucun abonnement pour ce téléphone']]);
+    }
+    if (!function_exists('curl_multi_init')) {
+        json_response(['sent' => 0, 'errors' => ['l\'extension PHP curl est absente sur le serveur']]);
+    }
+    $sent = push_to_device($me['device_id'], [
         'title' => '🔔 Notifications activées',
         'body'  => 'Tu seras prévenu à chaque nouveau vote.',
         'url'   => '#/',
         'tag'   => 'test',
-    ])]);
+    ]);
+    json_response(['sent' => $sent, 'errors' => $GLOBALS['push_errors']]);
 }

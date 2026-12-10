@@ -311,6 +311,7 @@ function api_admin_devices(): never
     $rows = q(
         "SELECT p.id, p.name, p.kind, p.position, p.is_admin,
                 d.created_at AS device_since, d.last_seen_at, d.user_agent,
+                (SELECT count(*) FROM push_subscriptions s WHERE s.device_id = d.id) AS push_count,
                 i.expires_at AS invitation_expires_at
            FROM profiles p
       LEFT JOIN devices d ON d.profile_id = p.id AND d.revoked_at IS NULL
@@ -332,6 +333,8 @@ function api_admin_devices(): never
                 'since'    => $r['device_since'],
                 'lastSeen' => $r['last_seen_at'],
                 'label'    => device_label((string) $r['user_agent']),
+                // Le serveur a-t-il un abonnement aux notifications pour cet appareil ?
+                'notifications' => (int) $r['push_count'] > 0,
             ] : null,
             'invitationExpiresAt' => $r['invitation_expires_at'],
         ], $rows),

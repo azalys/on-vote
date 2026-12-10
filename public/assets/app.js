@@ -1277,6 +1277,7 @@ function viewSettings(container) {
       canvas,
       h('p', { class: 'small' }, `À scanner par le téléphone de ${profile.name}. Expire dans `,
         h('strong', { 'data-expires': data.expiresAt }, countdown(data.expiresAt)), '.'),
+      h('p', { class: 'hint' }, 'iPhone : l\'appareil photo suffit. Android : si l\'appareil photo ne réagit pas, utilise Google Lens (icône Lens de l\'appareil photo ou appli Google) ou active « Scanner les codes QR » dans les réglages de l\'appareil photo (Samsung). Sinon, envoie le lien ci-dessous.'),
       link,
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn btn-secondary btn-small', onclick: () => copyText(data.url) }, '📋 Copier le lien'),
@@ -1295,7 +1296,7 @@ function viewSettings(container) {
       const actions = [];
       let status;
       if (profile.device) {
-        status = `✓ Associé · ${profile.device.label} · actif ${timeAgo(profile.device.lastSeen)}`;
+        status = `✓ Associé · ${profile.device.label} · actif ${timeAgo(profile.device.lastSeen)} · ${profile.device.notifications ? '🔔 notifications activées' : '🔕 notifications non activées'}`;
         if (!profile.isMe) {
           const button = h('button', { type: 'button', class: 'btn btn-danger btn-small' }, 'Révoquer');
           button.addEventListener('click', () => revoke(profile, button));
@@ -1710,12 +1711,21 @@ function notificationSection() {
     }
     const subscription = await pushSubscription().catch(() => null);
     if (subscription && Notification.permission === 'granted') {
+      const testResult = h('div');
       const testButton = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, 'Envoyer une notification d\'essai');
       testButton.addEventListener('click', () => busy(testButton, async () => {
         try {
           await api('push/subscribe', subscription.toJSON());
-          const { sent } = await api('push/test', {});
-          toast(sent ? 'Notification envoyée' : 'L\'envoi a échoué. Désactive puis réactive les notifications.', !sent);
+          const { sent, errors } = await api('push/test', {});
+          if (sent) {
+            toast('Notification envoyée : elle doit arriver dans quelques secondes');
+            testResult.replaceChildren();
+          } else {
+            testResult.replaceChildren(notice('error',
+              h('p', {}, h('strong', {}, 'La notification n\'a pas pu partir.')),
+              h('p', { class: 'small' }, 'Détail : ', (errors || []).join(' · ') || 'inconnu'),
+              h('p', { class: 'small' }, 'Essaie « Désactiver sur cet appareil » puis « Activer les notifications ». Si ça recommence, envoie ce détail.')));
+          }
         } catch (error) {
           toast(error.message, true);
         }
@@ -1726,7 +1736,7 @@ function notificationSection() {
         toast('Notifications désactivées');
         draw();
       }));
-      zone.replaceChildren(notice('success', '✓ Activées sur cet appareil.'), testButton, offButton);
+      zone.replaceChildren(notice('success', '✓ Activées sur cet appareil.'), testButton, testResult, offButton);
       return;
     }
     if (Notification.permission === 'denied') {
