@@ -51,11 +51,7 @@ Ne pas les mettre dans le dépôt git.
 1. Compte développeur : https://play.google.com/console (frais unique, environ 25 $).
 2. **Créer une application** : nom « On vote ? », langue français, application, gratuite.
 3. Fiche Play Store — textes proposés :
-   - Description courte : *Film, jeu ou sortie : proposez, votez, c'est décidé !*
-   - Description longue : *On vote ? aide une famille à choisir ensemble. Chacun propose
-     une idée (ou pioche dans la réserve d'idées), puis tout le monde vote : Carrément,
-     Pourquoi pas ou Pas ce soir. Le résultat tombe tout seul. Espace privé par famille,
-     sans publicité, sans compte e-mail : on rejoint sa famille avec un lien ou un QR code.*
+   - Descriptions courte et complète : à copier depuis `docs/play-store/fiche.md`
    - Icône 512×512 : `public/icons/icon-512.png`
    - Image de présentation 1024×500 : `docs/play-store/feature-graphic.png`
    - Captures téléphone : `docs/play-store/screenshot-*.png`
