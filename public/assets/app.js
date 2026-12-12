@@ -338,6 +338,32 @@ function memberStatusList(members, { phase = 'vote', counted = [], onRemind = nu
   }));
 }
 
+/** Bouton « Annuler ce vote » : supprime le vote en cours pour tout le monde et revient à l'accueil. */
+function cancelButton(pollId, label = 'Annuler ce vote et revenir au début') {
+  const button = h('button', { type: 'button', class: 'btn btn-danger btn-block' }, label);
+  button.addEventListener('click', () => {
+    if (!confirm('Annuler ce vote ? Il disparaît pour toute la famille (propositions et votes compris). Vous pourrez en lancer un autre.')) return;
+    busy(button, async () => {
+      try {
+        await api(`polls/${pollId}/cancel`, {});
+        toast('Vote annulé : vous pouvez en lancer un autre');
+        if (location.hash === '#/' || location.hash === '') route();
+        else go('#/', true);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  });
+  return button;
+}
+
+function cancelCard(pollId) {
+  return h('section', { class: 'card stack' },
+    h('h2', {}, 'Annuler ce vote'),
+    h('p', { class: 'hint' }, 'Pour repartir de zéro : le vote est supprimé pour tout le monde, sans résultat, et vous revenez à l\'accueil.'),
+    cancelButton(pollId));
+}
+
 /** 🔔 Relance un membre qui n'a pas encore répondu ; renvoie la vue du vote à jour. */
 async function remindMember(pollId, member, button, onDone) {
   await busy(button, async () => {
@@ -403,7 +429,8 @@ function viewHome(container) {
         }),
         poll.members.some((m) => m.remindable) ? h('p', { class: 'hint' }, 'Quelqu\'un met du temps ? Touche 🔔 pour lui envoyer une notification.') : '',
         h('div', { class: 'stack' },
-          h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` }, action))),
+          h('a', { class: 'btn btn-block', href: `#/vote/${poll.id}` }, action),
+          poll.canCancel ? cancelButton(poll.id, 'Annuler ce vote') : '')),
       h('button', { class: 'btn btn-secondary btn-block', disabled: true }, '＋ Lancer un vote'),
       h('p', { class: 'hint center' }, 'Un seul vote à la fois : termine celui-ci pour en lancer un autre.'));
   }
@@ -830,7 +857,10 @@ function viewPoll(container, pollId) {
     try {
       apply(await api(`polls/${pollId}`));
     } catch (error) {
-      if (error.status === 404) headZone.replaceChildren(notice('error', error.message), h('a', { class: 'btn btn-block', href: '#/' }, 'Retour à l\'accueil'));
+      if (error.status === 404 && data && !data.closed) {
+        toast('Ce vote a été annulé');
+        go('#/', true);
+      } else if (error.status === 404) headZone.replaceChildren(notice('error', error.message), h('a', { class: 'btn btn-block', href: '#/' }, 'Retour à l\'accueil'));
       else if (error.status !== 401 && !data) headZone.replaceChildren(notice('error', error.message));
     }
   }
@@ -971,25 +1001,13 @@ function viewPoll(container, pollId) {
           }
         });
       });
-      const cancelButton = h('button', { type: 'button', class: 'btn btn-danger btn-block' }, 'Annuler ce vote');
-      cancelButton.addEventListener('click', () => {
-        if (!confirm('Annuler ce vote ? Les propositions seront perdues.')) return;
-        busy(cancelButton, async () => {
-          try {
-            await api(`polls/${pollId}/cancel`, {});
-            toast('Vote annulé');
-            go('#/', true);
-          } catch (error) {
-            toast(error.message, true);
-          }
-        });
-      });
       actionsZone.append(h('section', { class: 'card stack' },
         h('h2', {}, 'Quelqu\'un ne répond pas ?'),
         h('p', { class: 'hint' }, data.canStart
           ? 'Tu peux ouvrir le vote avec les propositions déjà faites. Ceux qui n\'ont rien proposé voteront quand même.'
           : 'Possible dès que deux personnes sont prêtes.'),
-        startButton, cancelButton));
+        startButton));
+      actionsZone.append(cancelCard(pollId));
       return;
     }
 
@@ -1011,7 +1029,8 @@ function viewPoll(container, pollId) {
       h('p', { class: 'hint' }, data.canClose
         ? `Le vote se termine tout seul quand les ${data.memberCount} ont voté. Tu peux aussi le clôturer maintenant : seuls les bulletins complets (${data.completeCount}) seront comptés.`
         : 'Possible dès qu\'au moins une personne a évalué toutes les propositions.'),
-      closeButton));
+      closeButton),
+    cancelCard(pollId));
   }
 
   function renderResults() {

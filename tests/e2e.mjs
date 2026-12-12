@@ -564,6 +564,21 @@ try {
   assert.equal((await call(alex, 'home')).data.current, null);
   log('Alex annule son vote encore en phase de propositions (Léa ne le peut pas)');
 
+  // Annulation pendant la phase de vote, depuis l'interface : retour au début pour tous.
+  const poll4 = (await call(alex, 'polls', { themes: ['Repas'] })).data.id;
+  await call(alex, `polls/${poll4}/proposal`, { label: 'Crêpes' });
+  await call(lea, `polls/${poll4}/proposal`, { label: 'Pizza' });
+  assert.equal((await call(alex, `polls/${poll4}/start`, {})).data.phase, 'vote');
+  await lea.goto(`${BASE}/#/vote/${poll4}`);
+  await lea.getByText('Encore 1 proposition à évaluer').waitFor();
+  await alex.goto(`${BASE}/#/vote/${poll4}`);
+  alex.once('dialog', (d) => d.accept());
+  await alex.getByRole('button', { name: 'Annuler ce vote et revenir au début' }).click();
+  await alex.getByRole('heading', { name: 'Pas de vote en cours' }).waitFor();
+  await lea.getByRole('heading', { name: 'Pas de vote en cours' }).waitFor({ timeout: 12000 });
+  assert.equal(sql(`SELECT count(*) FROM polls WHERE id = '${poll4}'`), '0');
+  log('Pendant le vote, Alex annule et tout le monde revient au début (l\'écran ouvert de Léa aussi)');
+
   assert.equal((await call(alex, `polls/${poll2}/delete`, {})).status, 403);
   await lea.goto(`${BASE}/#/historique`);
   await lea.getByText('On joue à quoi ?').waitFor();

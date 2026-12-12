@@ -134,7 +134,7 @@ function poll_view(string $pollId, array $me): array
         'memberCount'   => count($members),
         'canManage'     => $canManage,
         'canStart'      => $phase === 'propose' && $canManage && $readyCount >= 2,
-        'canCancel'     => $phase === 'propose' && $canManage,
+        'canCancel'     => !$closed && $canManage,
         'canClose'      => $phase === 'vote' && $canManage && $completeCount >= 1,
     ];
 
@@ -286,6 +286,7 @@ function api_home(): never
             'readyCount'    => $view['readyCount'],
             'completeCount' => $view['completeCount'],
             'myReady'       => $mine['ready'],
+            'canCancel'     => $view['canCancel'],
             'myRemaining'   => max(0, $mine['required'] - $mine['answered']),
         ];
     }
@@ -438,7 +439,7 @@ function api_poll_start(string $id): never
     json_response(poll_view($id, $me));
 }
 
-/** POST /polls/{id}/cancel — l'auteur ou l'admin annule un vote encore en phase de propositions. */
+/** POST /polls/{id}/cancel — l'auteur ou l'admin annule un vote en cours (propositions ou vote) : il disparaît, sans résultat. */
 function api_poll_cancel(string $id): never
 {
     $me = require_member();
@@ -447,8 +448,8 @@ function api_poll_cancel(string $id): never
         if ($poll['created_by'] !== $me['profile_id'] && !$me['is_admin']) {
             fail(403, 'not_allowed', 'Seul l\'auteur du vote ou l\'administrateur peut l\'annuler.');
         }
-        if (poll_phase($poll) !== 'propose') {
-            fail(409, 'not_proposing', 'Le vote a commencé : il ne peut plus être annulé, seulement clôturé.');
+        if (poll_phase($poll) === 'closed') {
+            fail(409, 'poll_closed', 'Ce vote est terminé : tu peux le supprimer de l\'historique.');
         }
         q('DELETE FROM polls WHERE id = ?', [$id]);
     });
