@@ -155,6 +155,16 @@ async function subscribePush(page, name) {
 /** Capture d'écran facultative (variable SHOTS_DIR) pour vérifier l'interface à l'œil. */
 async function shot(page, name) {
   if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/${name}.png`, fullPage: true });
+  // Captures « écran de téléphone » (sans défilement) pour la fiche Google Play.
+  if (process.env.STORE_SHOTS_DIR) {
+    const toggleToasts = (show) => page.evaluate((show) => {
+      window.scrollTo(0, 0);
+      document.querySelectorAll('.toast').forEach((t) => { t.style.visibility = show ? '' : 'hidden'; });
+    }, show);
+    await toggleToasts(false);
+    await page.screenshot({ path: `${process.env.STORE_SHOTS_DIR}/${name}.png` });
+    await toggleToasts(true);
+  }
 }
 
 function gwenId0() {
@@ -705,6 +715,30 @@ try {
   assert.equal(failed.sent, 0);
   assert.match(failed.errors[0], /réponse 500 du service de notification : service en panne/);
   log('Diagnostic : l\'admin voit qui a activé les notifications ; l\'essai explique pourquoi un envoi échoue');
+
+  /* ---------- 15c. Google Play : confidentialité, liaison Android, suppression des données ---------- */
+  const privacy = await gwenNew.request.get(`${BASE}/confidentialite.php`);
+  assert.equal(privacy.status(), 200);
+  assert.match(await privacy.text(), /Supprimer l'espace de la famille/);
+  const links = await gwenNew.request.get(`${BASE}/.well-known/assetlinks.json`);
+  assert.equal(links.status(), 200);
+  assert.equal((await links.json())[0].target.package_name, 'com.latanieregeek.onvote');
+  await gwenNew.goto(`${BASE}/#/reglages`);
+  await gwenNew.getByRole('heading', { name: '🗑 Supprimer l\'espace de la famille' }).waitFor();
+  await gwenNew.getByRole('link', { name: 'Politique de confidentialité' }).waitFor();
+
+  const otherFamily = sql("SELECT id FROM families WHERE name = 'Famille Autre'");
+  assert.equal((await call(otherKid, 'admin/family/delete', { confirm: 'Famille Autre' })).status, 403);
+  assert.equal((await call(other, 'admin/family/delete', { confirm: 'Famille Test' })).status, 422);
+  assert.equal((await call(other, 'admin/family/delete', { confirm: '  famille autre ' })).status, 200);
+  for (const table of ['profiles', 'devices', 'polls', 'ideas', 'invitations']) {
+    assert.equal(sql(`SELECT count(*) FROM ${table} WHERE family_id = '${otherFamily}'`), '0', `plus rien dans ${table}`);
+  }
+  assert.equal((await call(other, 'home')).status, 401);
+  assert.equal((await call(otherKid, 'home')).status, 401);
+  assert.equal((await call(lea, 'home')).status, 200, 'la première famille n\'est pas touchée');
+  assert.equal(sql('SELECT count(*) FROM families'), '1');
+  log('Google Play : page de confidentialité, assetlinks.json, et suppression complète d\'un espace familial par son admin');
 
   /* ---------- 16. Protection CSRF ---------- */
   const csrf = await call(alex, 'ideas', { title: 'x', category: 'Film' }, {});

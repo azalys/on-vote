@@ -422,6 +422,32 @@ function api_admin_new_recovery(): never
     json_response(['recoveryCode' => $code]);
 }
 
+/**
+ * POST /admin/family/delete — { confirm: "nom de la famille" } : supprime définitivement
+ * l'espace familial et TOUTES ses données (membres, appareils, idées, votes,
+ * notifications). Exigé par Google Play (suppression du compte depuis l'app).
+ */
+function api_admin_delete_family(): never
+{
+    $me = require_admin();
+    $typed = request_body()['confirm'] ?? '';
+    $norm = fn(string $v) => mb_strtolower(trim(preg_replace('/\s+/u', ' ', $v)));
+    if (!is_string($typed) || $norm($typed) !== $norm($me['family_name'])) {
+        fail(422, 'confirm', 'Pour confirmer, écris exactement le nom de la famille : « ' . $me['family_name'] . ' ».');
+    }
+    // Ordre explicite : certaines tables pointent vers les profils/appareils sans
+    // « ON DELETE CASCADE », la suppression en cascade seule échouerait.
+    transaction(function () use ($me) {
+        $f = [$me['family_id']];
+        q('DELETE FROM polls WHERE family_id = ?', $f);
+        q('DELETE FROM ideas WHERE family_id = ?', $f);
+        q('DELETE FROM invitations WHERE family_id = ?', $f);
+        q('DELETE FROM families WHERE id = ?', $f);
+    });
+    clear_session_cookie();
+    json_response(['deleted' => true]);
+}
+
 /** POST /admin/devices/revoke — déconnecte l'appareil d'un profil. */
 function api_admin_revoke(): never
 {

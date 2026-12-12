@@ -62,6 +62,15 @@ Sur iPhone, l'app ajoutée à l'écran d'accueil peut avoir des cookies séparé
 
 La session passe à l'app et Safari est déconnecté. Le profil a donc toujours un seul appareil actif.
 
+### Appli Google Play
+
+Une appli Android publiée sur Google Play peut envelopper ce même site (TWA,
+identifiant `com.latanieregeek.onvote`) : le site reste la seule version, chaque
+`./deploy.sh` met aussi l'appli à jour. Marche à suivre complète :
+[`docs/android.md`](docs/android.md). Images de la fiche Store : `docs/play-store/`.
+Politique de confidentialité : `/confidentialite.php` ; l'admin peut supprimer tout
+l'espace de la famille dans Réglages.
+
 ---
 
 ## Démarrage en local (Mac)

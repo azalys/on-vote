@@ -1188,7 +1188,9 @@ function viewSettings(container) {
       h('p', { class: 'small muted' }, 'Sur iPhone, l\'app installée peut ne pas partager la connexion de Safari. Ce code permet de la reprendre sans nouvelle invitation.'),
       transferSection()),
     notificationSection(),
-    h('p', { class: 'small muted center' }, `Version ${document.querySelector('meta[name="app-version"]')?.content || 'locale'}`));
+    h('p', { class: 'small muted center' },
+      h('a', { href: 'confidentialite.php', target: '_blank', rel: 'noopener' }, 'Politique de confidentialité'),
+      ` · Version ${document.querySelector('meta[name="app-version"]')?.content || 'locale'}`));
 
   if (!me.isAdmin) return null;
 
@@ -1259,7 +1261,8 @@ function viewSettings(container) {
     h('section', { class: 'card' },
       h('h2', {}, '🔑 Code de récupération'),
       h('p', { class: 'small muted' }, 'Il permet de remplacer ton téléphone d\'administrateur (perte, changement). Il a été affiché à la création de la famille. Si tu l\'as perdu, génères-en un nouveau et garde-le en lieu sûr.'),
-      recoveryButton, recoveryZone));
+      recoveryButton, recoveryZone),
+    deleteFamilySection(family));
 
   async function invite(profile, button) {
     await busy(button, async () => {
@@ -1371,6 +1374,35 @@ function viewSettings(container) {
 /* ------------------------------------------------------------------ */
 /* Écrans hors famille : création, invitation, récupération, transfert */
 /* ------------------------------------------------------------------ */
+
+/** Suppression définitive de l'espace familial (administrateur). */
+function deleteFamilySection(family) {
+  const errors = h('div');
+  const input = h('input', { type: 'text', id: 'delete-family', autocomplete: 'off', placeholder: family.name });
+  const button = h('button', { type: 'submit', class: 'btn btn-danger btn-block' }, 'Supprimer définitivement');
+  const form = h('form', { class: 'card stack', novalidate: true },
+    h('h2', {}, '🗑 Supprimer l\'espace de la famille'),
+    h('p', { class: 'small muted' }, 'Efface définitivement toutes les données de la famille : membres, téléphones associés, idées, votes et historique. Impossible à annuler.'),
+    errors,
+    h('label', { class: 'field', for: 'delete-family' }, `Pour confirmer, écris le nom de la famille : « ${family.name} »`),
+    input,
+    button);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!confirm('Dernière confirmation : supprimer toutes les données de la famille ?')) return;
+    busy(button, async () => {
+      try {
+        await api('admin/family/delete', { confirm: input.value });
+        await loadSession();
+        toast('L\'espace de la famille a été supprimé');
+        go('#/', true);
+      } catch (error) {
+        errorBox(errors).show(error.message);
+      }
+    });
+  });
+  return form;
+}
 
 function recoveryCodeBlock(code) {
   return h('div', { class: 'stack' },
@@ -1544,7 +1576,8 @@ function viewWelcome(container) {
     h('section', { class: 'card stack' },
       h('h2', {}, 'Autres cas'),
       isStandalone() ? null : h('a', { class: 'btn btn-secondary btn-block', href: '#/transfert' }, 'J\'ai installé l\'app : code de transfert'),
-      h('a', { class: 'btn btn-secondary btn-block', href: '#/recuperer' }, 'Je suis l\'administrateur et j\'ai changé de téléphone')));
+      h('a', { class: 'btn btn-secondary btn-block', href: '#/recuperer' }, 'Je suis l\'administrateur et j\'ai changé de téléphone')),
+    h('p', { class: 'small muted center' }, h('a', { href: 'confidentialite.php', target: '_blank', rel: 'noopener' }, 'Politique de confidentialité')));
 }
 
 function viewJoin(container, token) {

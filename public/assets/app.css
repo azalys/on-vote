@@ -412,3 +412,8 @@ a.list-link { text-decoration: none; color: inherit; display: block; }
 /* Étiquettes des thèmes d'un vote, et bouton « Changer ma proposition » : un peu d'air */
 .poll-themes { margin-bottom: 10px; }
 .change-proposal { margin-bottom: 10px; }
+
+/* Page de politique de confidentialité */
+.legal { max-width: 720px; margin: 0 auto; padding: 16px 16px 40px; }
+.legal ul { padding-left: 1.2em; margin: 0; }
+.legal li { margin-bottom: 6px; }

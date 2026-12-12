@@ -33,6 +33,7 @@ $routes = [
     ['POST', '#^/admin/devices/revoke$#',         'api_admin_revoke'],
     ['POST', '#^/admin/recovery$#',               'api_admin_new_recovery'],
     ['POST', '#^/admin/members$#',                'api_admin_add_member'],
+    ['POST', '#^/admin/family/delete$#',          'api_admin_delete_family'],
     ['GET',  '#^/home$#',                         'api_home'],
     ['GET',  '#^/history$#',                      'api_history'],
     ['POST', '#^/polls$#',                        'api_poll_create'],
